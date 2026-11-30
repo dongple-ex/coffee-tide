@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { STORY_EPISODES } from "./baristaStory";
 import { getBaristaStoryClue } from "./baristaStoryClues";
+import { ETHAN_STORY_EPISODES } from "./baristaStoryEthan";
 
 describe("야간기록실 오늘의 업무 단서", () => {
   it("먼저 나온 일반 업무보다 해당 회차와 관련된 제목을 고른다", () => {
@@ -33,11 +34,20 @@ describe("야간기록실 오늘의 업무 단서", () => {
   });
 
   it("모든 기존 회차에 단서를 넣을 유효한 대사 컷이 있다", () => {
-    for (const episode of STORY_EPISODES) {
+    for (const episode of [...STORY_EPISODES, ...ETHAN_STORY_EPISODES]) {
       const clue = getBaristaStoryClue(episode.id, ["분기예산 조정"]);
       expect(clue).not.toBeNull();
       expect(episode.panels[clue!.panelIndex]?.dialogue).toBeTruthy();
       expect(clue!.title).toContain(clue!.keyword);
     }
+  });
+
+  it("에단은 에단의 장면에 업무 마감 키워드를 넣는다", () => {
+    expect(getBaristaStoryClue("unfinished-order", ["매입 요청", "주간 보고서 마감"])).toMatchObject({
+      title: "주간 보고서 마감",
+      keyword: "마감",
+      before: "에단: 오늘 제목에서 ‘",
+      panelIndex: 2,
+    });
   });
 });

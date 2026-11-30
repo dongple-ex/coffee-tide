@@ -1,4 +1,5 @@
 import { tokenizeForSearch } from "../knowledge/vocabulary";
+import { ETHAN_STORY_CUES } from "./baristaStoryEthan";
 
 export interface BaristaStoryClue {
   title: string;
@@ -13,6 +14,7 @@ interface ClueCue extends Pick<BaristaStoryClue, "before" | "after" | "panelInde
 }
 
 const episodeCues: Record<string, ClueCue> = {
+  ...ETHAN_STORY_CUES,
   "first-shift": {
     panelIndex: 2,
     keywords: ["회의록", "기록", "일지", "체크리스트", "검토", "로그", "checklist", "log"],

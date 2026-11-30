@@ -1,6 +1,23 @@
+import { ETHAN_STORY_EPISODES, ETHAN_STORY_TITLE } from "./baristaStoryEthan";
+import type { StoryMaterialKind } from "./baristaStoryMaterials";
+
 export const STORY_PRESET_ID = "story_seojin";
 export const STORY_TITLE = "야간기록실";
 export const STORY_TAGLINE = "오늘 나의 일과가 웹툰으로";
+
+interface StorySceneChange {
+  episodeId: string;
+  panelIndex: number;
+  caption?: string;
+  dialogue?: string;
+}
+
+interface StoryChoice {
+  id: string;
+  label: string;
+  response: string;
+  scene: StorySceneChange;
+}
 
 export interface StoryEpisode {
   id: string;
@@ -8,11 +25,21 @@ export interface StoryEpisode {
   rank: string;
   title: string;
   summary: string;
-  panels: readonly { caption: string; dialogue?: string; imageAlt: string }[];
+  panels: readonly {
+    caption: string;
+    dialogue?: string;
+    imageAlt: string;
+    imageHeight?: number;
+    material?: { kind: StoryMaterialKind; fallback: string };
+  }[];
+  decision?: { afterPanel: number; prompt: string; options: readonly StoryChoice[] };
 }
 
-export function storyPanelImage(episodeId: string, panelIndex: number): string {
-  return `/barista/story-seojin/${episodeId}-${panelIndex + 1}.webp`;
+export interface BaristaStoryBook {
+  presetId: string;
+  title: string;
+  assetFolder: string;
+  episodes: readonly StoryEpisode[];
 }
 
 export const STORY_EPISODES: readonly StoryEpisode[] = [
@@ -162,19 +189,49 @@ export const STORY_EPISODES: readonly StoryEpisode[] = [
   },
 ];
 
-const lastMilestone = Math.max(...STORY_EPISODES.map((episode) => episode.required));
+const seojinStory: BaristaStoryBook = {
+  presetId: STORY_PRESET_ID,
+  title: STORY_TITLE,
+  assetFolder: "story-seojin",
+  episodes: STORY_EPISODES,
+};
+
+const ethanStory: BaristaStoryBook = {
+  presetId: "barista",
+  title: ETHAN_STORY_TITLE,
+  assetFolder: "story-ethan",
+  episodes: ETHAN_STORY_EPISODES,
+};
+
+const stories = [seojinStory, ethanStory];
+
+export function getBaristaStory(presetId: string | undefined, legacyName?: string): BaristaStoryBook | undefined {
+  if (!presetId && (legacyName === "AI 바리스타" || legacyName === "에단")) {
+    return ethanStory;
+  }
+  return stories.find((story) => story.presetId === presetId);
+}
+
+export function storyPanelImage(episodeId: string, panelIndex: number, story = seojinStory): string {
+  return `/barista/${story.assetFolder}/${episodeId}-${panelIndex + 1}.webp`;
+}
+
+function lastMilestone(story: BaristaStoryBook): number {
+  return Math.max(...story.episodes.map(({ required }) => required));
+}
 
 export interface StoryProgress {
   startedAt: number;
   completedIds: string[];
   readEpisodeIds: string[];
+  choices?: Record<string, string>;
 }
 
 function isId(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0;
 }
 
-export function parseStoryProgress(raw: string | null): StoryProgress | null {
+export function parseStoryProgress(raw: string | null, story = seojinStory): StoryProgress | null {
   if (raw === null) {
     return null;
   }
@@ -194,24 +251,65 @@ export function parseStoryProgress(raw: string | null): StoryProgress | null {
     return null;
   }
 
-  const { completedIds, readEpisodeIds } = value as Partial<StoryProgress>;
-  const completed = Array.isArray(completedIds) ? [...new Set(completedIds.filter(isId))].slice(0, lastMilestone) : [];
+  const { completedIds, readEpisodeIds, choices } = value as Partial<StoryProgress>;
+  const completed = Array.isArray(completedIds) ? [...new Set(completedIds.filter(isId))].slice(0, lastMilestone(story)) : [];
   const read = new Set(Array.isArray(readEpisodeIds) ? readEpisodeIds : []);
+  const unlocked = story.episodes.filter((episode) => episode.required <= completed.length);
+  const validChoices = choices && typeof choices === "object" && !Array.isArray(choices)
+    ? unlocked.flatMap((episode) => {
+      const choice = getStoryChoice(episode, choices);
+      return choice ? [[episode.id, choice.id]] : [];
+    })
+    : [];
   return {
     startedAt,
     completedIds: completed,
-    readEpisodeIds: STORY_EPISODES.filter((episode) => episode.required <= completed.length && read.has(episode.id))
-      .map((episode) => episode.id),
+    readEpisodeIds: unlocked.filter((episode) => read.has(episode.id)).map((episode) => episode.id),
+    ...(validChoices.length > 0 ? { choices: Object.fromEntries(validChoices) } : {}),
   };
+}
+
+export function getStoryChoice(episode: StoryEpisode, choices?: StoryProgress["choices"]): StoryChoice | undefined {
+  const saved = choices && Object.hasOwn(choices, episode.id) ? choices[episode.id] : undefined;
+  return episode.decision?.options.find((option) => option.id === saved);
+}
+
+export function getStorySceneChange(
+  story: BaristaStoryBook,
+  choices: StoryProgress["choices"],
+  episodeId: string,
+  panelIndex: number,
+): StorySceneChange | undefined {
+  for (const episode of story.episodes) {
+    const scene = getStoryChoice(episode, choices)?.scene;
+    if (scene?.episodeId === episodeId && scene.panelIndex === panelIndex) {
+      return scene;
+    }
+  }
+}
+
+export function recordStoryChoice(
+  progress: StoryProgress,
+  story: BaristaStoryBook,
+  episodeId: string,
+  optionId: string,
+): StoryProgress {
+  const episode = getUnlockedStoryEpisodes(progress, story).find(({ id }) => id === episodeId);
+  if (!episode || getStoryChoice(episode, progress.choices) || !episode.decision?.options.some(({ id }) => id === optionId)) {
+    return progress;
+  }
+  return { ...progress, choices: { ...progress.choices, [episodeId]: optionId } };
 }
 
 export function recordStoryCompletions(
   progress: StoryProgress,
   completed: readonly { id: string; completedAt: number }[],
+  story = seojinStory,
 ): StoryProgress {
   const ids = new Set(progress.completedIds);
+  const limit = lastMilestone(story);
   for (const task of completed) {
-    if (ids.size >= lastMilestone) {
+    if (ids.size >= limit) {
       break;
     }
     if (isId(task.id) && Number.isSafeInteger(task.completedAt) && task.completedAt > progress.startedAt) {
@@ -221,6 +319,6 @@ export function recordStoryCompletions(
   return ids.size === progress.completedIds.length ? progress : { ...progress, completedIds: [...ids] };
 }
 
-export function getUnlockedStoryEpisodes(progress: StoryProgress): StoryEpisode[] {
-  return STORY_EPISODES.filter((episode) => episode.required <= progress.completedIds.length);
+export function getUnlockedStoryEpisodes(progress: StoryProgress, story = seojinStory): StoryEpisode[] {
+  return story.episodes.filter((episode) => episode.required <= progress.completedIds.length);
 }

@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import { CafeBaristaScene } from "./CafeBaristaScene";
 import { IDLE_TALK_POOL, formatIdleTalkForPersona, IdleMessageItem } from "@/lib/ai/baristaIdleTalks";
 import { getPersonaEffect } from "@/lib/ai/personaEffects";
-import { STORY_PRESET_ID } from "@/lib/ai/baristaStory";
+import { getBaristaStory, STORY_PRESET_ID } from "@/lib/ai/baristaStory";
 import { BaristaStory } from "./BaristaStory";
 import { AffectionBadge } from "./AffectionBadge";
 import { getAffectionState, calculateLevelInfo } from "@/lib/ai/affectionManager";
@@ -34,6 +34,7 @@ export interface BaristaIdleCompanionProps {
   desktopPipEnabled?: boolean;
   storyScope?: string;
   storyTaskTitles?: readonly string[];
+  storyCompletedTaskTitles?: readonly string[];
 }
 
 export function BaristaIdleCompanion({
@@ -47,8 +48,10 @@ export function BaristaIdleCompanion({
   desktopPipEnabled = true,
   storyScope = "guest",
   storyTaskTitles,
+  storyCompletedTaskTitles,
 }: BaristaIdleCompanionProps) {
-  const storyMode = presetId === STORY_PRESET_ID;
+  const story = getBaristaStory(presetId);
+  const storyOnly = presetId === STORY_PRESET_ID;
   const isClient = useSyncExternalStore(emptySubscribe, () => true, () => false);
   const [isVisible, setIsVisible] = useState(false);
   const [isCardOpen, setIsCardOpen] = useState(false);
@@ -120,7 +123,7 @@ export function BaristaIdleCompanion({
 
   // 유휴 타이머 및 활동 감지
   useEffect(() => {
-    if (!enabled || storyMode) return;
+    if (!enabled || storyOnly) return;
 
     const handleActivity = () => {
       lastActivityRef.current = Date.now();
@@ -143,14 +146,14 @@ export function BaristaIdleCompanion({
       events.forEach((ev) => window.removeEventListener(ev, handleActivity));
       clearInterval(checkInterval);
     };
-  }, [enabled, idleThresholdMs, isVisible, pickNextTalk, storyMode]);
+  }, [enabled, idleThresholdMs, isVisible, pickNextTalk, storyOnly]);
 
   // 환영 카드 등 바리스타를 클릭하면 유휴 시간을 기다리지 않고 곧바로 등장
   useEffect(() => {
     if (!enabled) return;
 
     const handleSummon = () => {
-      if (!storyMode) {
+      if (!storyOnly) {
         pickNextTalk();
       }
       setIsVisible(true);
@@ -162,7 +165,7 @@ export function BaristaIdleCompanion({
 
     window.addEventListener("coffeetide:summon-barista", handleSummon);
     return () => window.removeEventListener("coffeetide:summon-barista", handleSummon);
-  }, [enabled, pickNextTalk, storyMode]);
+  }, [enabled, pickNextTalk, storyOnly]);
 
   const submitMessage = useCallback(
     async (msg: string, isVoice = false) => {
@@ -306,7 +309,7 @@ export function BaristaIdleCompanion({
 
   return (
     <>
-      {(isVisible || storyMode) && <>
+      {(isVisible || story) && <>
       {/* 탭바 우측 상단에 위치할 미니 마스코트 아바타 */}
       <div 
         className={styles.baristaIdleMascotContainer}
@@ -316,6 +319,7 @@ export function BaristaIdleCompanion({
           className={styles.baristaIdleMascotCharacter} 
           onClick={(e) => {
             e.stopPropagation();
+            setIsVisible(true);
             setIsCardOpen((prev) => {
               if (!prev) setIsPanelMinimized(false);
               return !prev;
@@ -593,7 +597,7 @@ export function BaristaIdleCompanion({
               💬 전체 대화창 열기
             </button>
           </div>
-          {storyMode && <BaristaStory key={storyScope} scope={storyScope} taskTitles={storyTaskTitles} />}
+          {story && <BaristaStory key={`${story.presetId}:${storyScope}`} scope={storyScope} story={story} taskTitles={storyTaskTitles} completedTaskTitles={storyCompletedTaskTitles} />}
           </div>
         ),
         document.body

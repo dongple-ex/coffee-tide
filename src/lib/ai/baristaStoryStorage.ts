@@ -1,19 +1,24 @@
 import {
   getUnlockedStoryEpisodes,
   parseStoryProgress,
+  recordStoryChoice,
   recordStoryCompletions,
+  STORY_PRESET_ID,
+  type BaristaStoryBook,
   type StoryProgress,
 } from "./baristaStory";
 
 const progressChanged = "coffeetide:barista-story-progress";
 const sessionProgress = new Map<string, string>();
 
-function storyKey(scope: string) {
-  return `ct_barista_story_v1:${scope}`;
+function storyKey(scope: string, story: BaristaStoryBook) {
+  return story.presetId === STORY_PRESET_ID
+    ? `ct_barista_story_v1:${scope}`
+    : `ct_barista_story_v2:${story.presetId}:${scope}`;
 }
 
-export function readBaristaStory(scope: string): string | null {
-  const key = storyKey(scope);
+export function readBaristaStory(scope: string, story: BaristaStoryBook): string | null {
+  const key = storyKey(scope, story);
   try {
     return sessionProgress.get(key) ?? localStorage.getItem(key);
   } catch {
@@ -21,12 +26,12 @@ export function readBaristaStory(scope: string): string | null {
   }
 }
 
-export function isBaristaStorySessionOnly(scope: string) {
-  return sessionProgress.has(storyKey(scope));
+export function isBaristaStorySessionOnly(scope: string, story: BaristaStoryBook) {
+  return sessionProgress.has(storyKey(scope, story));
 }
 
-export function subscribeToBaristaStory(scope: string, notify: () => void) {
-  const key = storyKey(scope);
+export function subscribeToBaristaStory(scope: string, story: BaristaStoryBook, notify: () => void) {
+  const key = storyKey(scope, story);
   const onStorage = (event: StorageEvent) => {
     if (event.key === key || event.key === null) {
       sessionProgress.delete(key);
@@ -46,13 +51,13 @@ export function subscribeToBaristaStory(scope: string, notify: () => void) {
   };
 }
 
-function updateStory(scope: string, startedAt: number, update: (progress: StoryProgress) => StoryProgress) {
-  const key = storyKey(scope);
+function updateStory(scope: string, story: BaristaStoryBook, startedAt: number, update: (progress: StoryProgress) => StoryProgress) {
+  const key = storyKey(scope, story);
   const apply = () => {
-    const saved = parseStoryProgress(readBaristaStory(scope));
+    const saved = parseStoryProgress(readBaristaStory(scope, story), story);
     const base = saved ?? { startedAt, completedIds: [], readEpisodeIds: [] };
     const next = update(base);
-    if (saved && next === base) {
+    if (next === base) {
       return;
     }
     const serialized = JSON.stringify(next);
@@ -71,14 +76,18 @@ function updateStory(scope: string, startedAt: number, update: (progress: StoryP
   }
 }
 
-export function recordBaristaStoryCompletion(scope: string, id: string) {
+export function recordBaristaStoryCompletion(scope: string, story: BaristaStoryBook, id: string) {
   const completedAt = Date.now();
-  updateStory(scope, completedAt - 1, (progress) => recordStoryCompletions(progress, [{ id, completedAt }]));
+  updateStory(scope, story, completedAt - 1, (progress) => recordStoryCompletions(progress, [{ id, completedAt }], story));
 }
 
-export function markBaristaStoryRead(scope: string, episodeId: string) {
-  updateStory(scope, Date.now(), (progress) => {
-    if (progress.readEpisodeIds.includes(episodeId) || !getUnlockedStoryEpisodes(progress).some(({ id }) => id === episodeId)) {
+export function chooseBaristaStoryOption(scope: string, story: BaristaStoryBook, episodeId: string, optionId: string) {
+  updateStory(scope, story, Date.now(), (progress) => recordStoryChoice(progress, story, episodeId, optionId));
+}
+
+export function markBaristaStoryRead(scope: string, story: BaristaStoryBook, episodeId: string) {
+  updateStory(scope, story, Date.now(), (progress) => {
+    if (progress.readEpisodeIds.includes(episodeId) || !getUnlockedStoryEpisodes(progress, story).some(({ id }) => id === episodeId)) {
       return progress;
     }
     return { ...progress, readEpisodeIds: [...progress.readEpisodeIds, episodeId] };

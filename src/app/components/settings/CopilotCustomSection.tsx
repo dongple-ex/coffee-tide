@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
+import { getBaristaStory } from "@/lib/ai/baristaStory";
 import { CopilotUserConfig, PERSONA_PRESETS, PersonaPreset } from "@/lib/ai/harness";
 import { getPersonaEffect } from "@/lib/ai/personaEffects";
 import type { CompanionFeatureStatus } from "@/lib/companion/contracts";
@@ -9,6 +10,7 @@ import { TerminalAiSection } from "./TerminalAiSection";
 import { CompanionMemoryModal } from "@/app/components/companion/CompanionMemoryModal";
 import { CompanionGrowthCard } from "@/app/components/companion/CompanionGrowthCard";
 import styles from "../../page.module.css";
+import galleryStyles from "./copilotCustomSection.module.css";
 
 interface Props {
   config: CopilotUserConfig;
@@ -165,13 +167,16 @@ export function CopilotCustomSection({
     onChangeConfig({ ...config, includeTimeEstimate: e.target.checked });
   };
 
-  const filteredPresets =
-    activeCategory === "all"
-      ? PERSONA_PRESETS
-      : PERSONA_PRESETS.filter((p) => p.category === activeCategory);
+  const filteredPresets = PERSONA_PRESETS.filter((preset) => {
+    if (activeCategory === "story") {
+      return getBaristaStory(preset.id) !== undefined;
+    }
+    return activeCategory === "all" || preset.category === activeCategory;
+  });
 
+  const selectedPresetId = config.presetId || getBaristaStory(undefined, currentName)?.presetId;
   const selectedPreset =
-    PERSONA_PRESETS.find((p) => p.id === config.presetId) ||
+    PERSONA_PRESETS.find((p) => p.id === selectedPresetId) ||
     PERSONA_PRESETS.find((p) => p.baristaName === currentName) ||
     PERSONA_PRESETS[0];
 
@@ -242,9 +247,8 @@ export function CopilotCustomSection({
         >
           {filteredPresets.map((preset) => {
             const isSelected =
-              config.presetId === preset.id ||
-              (!config.presetId && preset.id === "karina" && currentName === "카리나") ||
-              (!config.presetId && preset.id === "barista" && currentName === "AI 바리스타");
+              selectedPresetId === preset.id ||
+              (!selectedPresetId && preset.id === "karina" && currentName === "카리나");
 
             return (
               <button
@@ -282,16 +286,19 @@ export function CopilotCustomSection({
                   )}
                 </span>
                 <span style={{ display: "flex", alignItems: "center", gap: "9px", minWidth: 0 }}>
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img
-                    src={getPersonaEffect(preset.id).avatarIdle}
-                    alt=""
-                    width={54}
-                    height={54}
-                    loading="lazy"
-                    decoding="async"
-                    style={{ width: 54, height: 54, flexShrink: 0, objectFit: "cover", objectPosition: "center 25%", borderRadius: "50%" }}
-                  />
+                  <span className={galleryStyles.portrait}>
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={getPersonaEffect(preset.id).avatarIdle}
+                      alt=""
+                      width={54}
+                      height={54}
+                      loading="lazy"
+                      decoding="async"
+                      style={{ width: 54, height: 54, flexShrink: 0, objectFit: "cover", objectPosition: "center 25%", borderRadius: "50%" }}
+                    />
+                    {getBaristaStory(preset.id) && <span className={galleryStyles.storyBadge}>스토리모드 지원</span>}
+                  </span>
                   <span style={{ minWidth: 0 }}>
                     <span style={{ display: "block", fontSize: "0.88rem", fontWeight: 700, color: "var(--text, #fff)" }}>
                       {preset.name}

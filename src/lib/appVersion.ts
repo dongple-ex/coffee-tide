@@ -2,7 +2,7 @@
  * 사용자에게 표시하는 coffeeTide 버전 — 설정 화면 및 What's New 모달에 노출된다.
  * 릴리스 시 package.json과 함께 갱신할 것. (version.test.ts에서 동기화 검증)
  */
-export const APP_VERSION = "v1.2.12";
+export const APP_VERSION = "v1.2.13";
 
 export const LS_LAST_SEEN_VERSION = "coffeetide_last_seen_version";
 
@@ -21,6 +21,29 @@ export interface ReleaseNote {
 }
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: "v1.2.13",
+    date: "2026-11-30",
+    title: "에단 스토리 · 마지막 주문",
+    summary: "기본 바리스타 에단의 이야기에서 답을 고르면 다음 화가 달라지고, 완료한 일감에서 고른 단어가 장면에 들어갑니다.",
+    items: [
+      {
+        type: "feat",
+        title: "에단의 《마지막 주문》 6화",
+        description: "첫 잔을 깨뜨린 신입 에단이 10년 차 바리스타가 되기까지 각 화를 삽화 3장으로 읽을 수 있습니다. 에단과 윤서진은 설정의 캐릭터 사진 아래에 스토리모드 지원으로 표시됩니다.",
+      },
+      {
+        type: "feat",
+        title: "답에 따라 달라지는 다음 화",
+        description: "1·2·4화에서 에단이 어떻게 행동할지 고르면 다음 화의 대사와 장면이 달라집니다. 답은 브라우저에 저장됩니다.",
+      },
+      {
+        type: "feat",
+        title: "완료한 일감에서 찾는 이야기 소재",
+        description: "완료한 업무 제목에서 도구·역할명·문서·음식 단어를 골라 장면의 일부에 사용합니다.",
+      },
+    ],
+  },
   {
     version: "v1.2.12",
     date: "2026-11-30",

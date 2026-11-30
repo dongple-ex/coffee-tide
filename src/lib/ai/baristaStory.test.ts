@@ -1,14 +1,19 @@
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
+  getBaristaStory,
+  getStorySceneChange,
   getUnlockedStoryEpisodes,
   parseStoryProgress,
   recordStoryCompletions,
+  recordStoryChoice,
   STORY_EPISODES,
+  STORY_PRESET_ID,
   storyPanelImage,
   type StoryProgress,
 } from "./baristaStory";
+import { markBaristaStoryRead, readBaristaStory, recordBaristaStoryCompletion } from "./baristaStoryStorage";
 
 const newProgress: StoryProgress = {
   startedAt: 100,
@@ -83,6 +88,112 @@ describe("바리스타 스토리 진행", () => {
   it("잘못된 저장값은 복원하지 않는다", () => {
     for (const raw of [null, "{", "null", "[]", "{}", '{"startedAt":-1}', '{"startedAt":"100"}']) {
       expect(parseStoryProgress(raw)).toBeNull();
+    }
+  });
+
+  it("에단의 여섯 회차에는 기존 스토리와 별개로 컷 세 장과 해금 조건이 있다", () => {
+    const story = getBaristaStory("barista")!;
+    expect(story.title).toBe("마지막 주문");
+    expect(story.episodes.map(({ required }) => required)).toEqual([0, 1, 3, 6, 10, 16]);
+    const images = story.episodes.flatMap(({ id, panels }) => {
+      expect(panels).toHaveLength(3);
+      return panels.map(({ imageAlt }, index) => {
+        expect(imageAlt.trim()).not.toBe("");
+        const path = storyPanelImage(id, index, story);
+        expect(path).toMatch(/^\/barista\/story-ethan\//);
+        expect(existsSync(resolve("public", `.${path}`)), path).toBe(true);
+        return path;
+      });
+    });
+    expect(new Set(images).size).toBe(18);
+    expect(getBaristaStory("doggo")).toBeUndefined();
+  });
+
+  it("프리셋 없이 저장된 기존 기본 바리스타도 에단 스토리를 연다", () => {
+    const ethan = getBaristaStory("barista");
+    expect(getBaristaStory(undefined, "AI 바리스타")).toBe(ethan);
+    expect(getBaristaStory(undefined, "에단")).toBe(ethan);
+    expect(getBaristaStory(undefined, "카리나")).toBeUndefined();
+    expect(getBaristaStory("doggo", "AI 바리스타")).toBeUndefined();
+  });
+
+  it("세 질문의 선택에 따라 다음 회차에 서로 다른 장면이 나온다", () => {
+    const story = getBaristaStory("barista")!;
+    const decisions = story.episodes.filter((episode) => episode.decision);
+    expect(decisions).toHaveLength(3);
+    for (const episode of decisions) {
+      const decision = episode.decision!;
+      const next = story.episodes[story.episodes.indexOf(episode) + 1];
+      expect(episode.panels[decision.afterPanel]).toBeDefined();
+      expect(decision.options).toHaveLength(2);
+      const selectedScenes = decision.options.map((option) => {
+        expect(option.scene.episodeId).toBe(next.id);
+        expect(next.panels[option.scene.panelIndex]).toBeDefined();
+        expect(option.response.trim()).not.toBe("");
+        return getStorySceneChange(story, { [episode.id]: option.id }, next.id, option.scene.panelIndex);
+      });
+      expect(selectedScenes[0]).not.toEqual(selectedScenes[1]);
+    }
+  });
+
+  it("해금한 회차의 첫 선택만 저장하며 잘못된 식별자는 복원하지 않는다", () => {
+    const story = getBaristaStory("barista")!;
+    const first = story.episodes[0];
+    const second = story.episodes[1];
+    const [option, otherOption] = first.decision!.options;
+    expect(recordStoryChoice(newProgress, story, second.id, second.decision!.options[0].id)).toBe(newProgress);
+    expect(recordStoryChoice(newProgress, story, first.id, "unknown")).toBe(newProgress);
+    const picked = recordStoryChoice(newProgress, story, first.id, option.id);
+    expect(picked.choices).toEqual({ [first.id]: option.id });
+    expect(recordStoryChoice(picked, story, first.id, otherOption.id)).toBe(picked);
+    const parsed = parseStoryProgress(JSON.stringify({
+      ...picked,
+      choices: { ...picked.choices, [second.id]: "unknown", ["__proto__"]: option.id },
+    }), story);
+    expect(parsed).toEqual(picked);
+    expect(parseStoryProgress(JSON.stringify(newProgress), story)).toEqual(newProgress);
+    expect(parseStoryProgress(JSON.stringify(picked), getBaristaStory(STORY_PRESET_ID))).toEqual(newProgress);
+  });
+
+  it("에단 장면에 기본 소재가 있고 모든 소재 자리에는 대체 단어가 들어갈 위치가 있다", () => {
+    const story = getBaristaStory("barista")!;
+    const kinds = new Set(story.episodes.flatMap((episode) => episode.panels.flatMap(({ caption, dialogue, material }) => {
+      if (!material) {
+        return [];
+      }
+      expect(caption + (dialogue ?? "")).toContain("{{material}}");
+      expect(material.fallback.trim()).not.toBe("");
+      return [material.kind];
+    })));
+    expect(kinds).toEqual(new Set(["tool", "person", "document", "food"]));
+  });
+
+  it("에단의 완료와 읽음은 같은 사용자의 기존 윤서진 저장값과 섞이지 않는다", () => {
+    const seojin = getBaristaStory(STORY_PRESET_ID)!;
+    const ethan = getBaristaStory("barista")!;
+    const legacy = JSON.stringify({ ...newProgress, completedIds: ["old-task"], readEpisodeIds: ["the-recorder"] });
+    const records = new Map([["ct_barista_story_v1:guest", legacy]]);
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => records.get(key) ?? null,
+      setItem: (key: string, value: string) => records.set(key, value),
+    });
+    vi.stubGlobal("navigator", {});
+    vi.stubGlobal("window", new EventTarget());
+    try {
+      expect(readBaristaStory("guest", ethan)).toBeNull();
+      expect(readBaristaStory("guest", seojin)).toBe(legacy);
+      recordBaristaStoryCompletion("guest", ethan, "new-task");
+      recordBaristaStoryCompletion("guest", ethan, "new-task");
+      markBaristaStoryRead("guest", ethan, "unfinished-order");
+      markBaristaStoryRead("guest", ethan, "rush-hour");
+      const progress = parseStoryProgress(readBaristaStory("guest", ethan), ethan)!;
+      expect(progress.completedIds).toEqual(["new-task"]);
+      expect(progress.readEpisodeIds).toEqual(["unfinished-order"]);
+      expect(getUnlockedStoryEpisodes(progress, ethan).map(({ id }) => id)).toEqual(["first-cup", "unfinished-order"]);
+      expect(readBaristaStory("guest", seojin)).toBe(legacy);
+      expect(readBaristaStory("other-account", ethan)).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 });
