@@ -117,22 +117,31 @@ describe("바리스타 스토리 진행", () => {
     expect(getBaristaStory("doggo", "AI 바리스타")).toBeUndefined();
   });
 
-  it("세 질문의 선택에 따라 다음 회차에 서로 다른 장면이 나온다", () => {
+  it("세 질문은 두 번째 컷에 나오고 선택에 따라 같은 회차와 다음 회차의 장면이 달라진다", () => {
     const story = getBaristaStory("barista")!;
     const decisions = story.episodes.filter((episode) => episode.decision);
     expect(decisions).toHaveLength(3);
     for (const episode of decisions) {
       const decision = episode.decision!;
       const next = story.episodes[story.episodes.indexOf(episode) + 1];
-      expect(episode.panels[decision.afterPanel]).toBeDefined();
+      const finalPanel = episode.panels.length - 1;
+      expect(decision.afterPanel).toBe(1);
+      expect(decision.afterPanel).toBeLessThan(finalPanel);
       expect(decision.options).toHaveLength(2);
       const selectedScenes = decision.options.map((option) => {
-        expect(option.scene.episodeId).toBe(next.id);
-        expect(next.panels[option.scene.panelIndex]).toBeDefined();
+        expect(option.scenes).toHaveLength(2);
+        const [immediate, later] = option.scenes;
+        expect(immediate).toMatchObject({ episodeId: episode.id, panelIndex: finalPanel });
+        expect(later.episodeId).toBe(next.id);
+        expect(next.panels[later.panelIndex]).toBeDefined();
         expect(option.response.trim()).not.toBe("");
-        return getStorySceneChange(story, { [episode.id]: option.id }, next.id, option.scene.panelIndex);
+        const choices = { [episode.id]: option.id };
+        expect(getStorySceneChange(story, choices, episode.id, finalPanel)).toEqual(immediate);
+        expect(getStorySceneChange(story, choices, next.id, later.panelIndex)).toEqual(later);
+        return { immediate, later };
       });
-      expect(selectedScenes[0]).not.toEqual(selectedScenes[1]);
+      expect(selectedScenes[0].immediate.caption).not.toBe(selectedScenes[1].immediate.caption);
+      expect(selectedScenes[0].later.caption).not.toBe(selectedScenes[1].later.caption);
     }
   });
 

@@ -29,11 +29,13 @@ export function BaristaStory({ scope, story, taskTitles = [], completedTaskTitle
   const clue = selection?.clue;
   const decision = episode?.decision;
   const choice = episode ? getStoryChoice(episode, progress?.choices) : undefined;
+  const visiblePanelCount = decision && !choice ? decision.afterPanel + 1 : undefined;
   const currentRank = unlocked.at(-1)?.rank;
   const nextEpisode = story.episodes.find((entry) => entry.required > completed);
   const unread = unlocked.filter((entry) => !progress?.readEpisodeIds.includes(entry.id)).length;
   const heading = useRef<HTMLHeadingElement>(null);
   const summary = useRef<HTMLElement>(null);
+  const shouldFocusNextCut = useRef(false);
   const storyHeadingId = useId();
 
   useEffect(() => {
@@ -42,7 +44,15 @@ export function BaristaStory({ scope, story, taskTitles = [], completedTaskTitle
     }
   }, [episode]);
 
+  const focusNextCut = useCallback((cut: HTMLLIElement | null) => {
+    if (cut && shouldFocusNextCut.current) {
+      shouldFocusNextCut.current = false;
+      cut.focus();
+    }
+  }, []);
+
   function showLibrary() {
+    shouldFocusNextCut.current = false;
     setSelection(null);
     summary.current?.focus();
   }
@@ -68,13 +78,14 @@ export function BaristaStory({ scope, story, taskTitles = [], completedTaskTitle
           </button>
           <h3 ref={heading} id={storyHeadingId} tabIndex={-1}>{episode.title}</h3>
           <ol className={styles.cuts}>
-            {episode.panels.map(({ caption, dialogue, imageAlt, imageHeight }, index) => {
+            {episode.panels.slice(0, visiblePanelCount).map(({ caption, dialogue, imageAlt, imageHeight }, index) => {
               const scene = getStorySceneChange(story, progress?.choices, episode.id, index);
               const material = selection?.materials[index];
               const sceneCaption = scene?.caption ?? caption;
               const sceneDialogue = scene?.dialogue ?? dialogue;
+              const continuesAfterChoice = decision?.afterPanel === index - 1;
               return (
-                <li className={styles.cut} key={caption}>
+                <li className={styles.cut} key={caption} ref={continuesAfterChoice ? focusNextCut : undefined} tabIndex={continuesAfterChoice ? -1 : undefined}>
                   <Image className={styles.art} src={storyPanelImage(episode.id, index, story)} alt={imageAlt} width={900} height={imageHeight ?? 600} unoptimized />
                   <div className={styles.cutText}>
                     <p>{material ? sceneCaption.replaceAll("{{material}}", material) : sceneCaption}</p>
@@ -97,13 +108,16 @@ export function BaristaStory({ scope, story, taskTitles = [], completedTaskTitle
                               className={`${panelStyles.baristaIdleActionBtn} ${styles.choice}`}
                               disabled={Boolean(choice)}
                               aria-pressed={choice?.id === option.id}
-                              onClick={() => chooseBaristaStoryOption(scope, story, episode.id, option.id)}
+                              onClick={() => {
+                                shouldFocusNextCut.current = true;
+                                chooseBaristaStoryOption(scope, story, episode.id, option.id);
+                              }}
                             >
                               {option.label}
                             </button>
                           ))}
                         </div>
-                        {choice && <p role="status">{choice.response}</p>}
+                        <p role="status">{choice?.response ?? "선택하면 다음 컷이 열립니다."}</p>
                       </div>
                     )}
                   </div>
@@ -111,12 +125,14 @@ export function BaristaStory({ scope, story, taskTitles = [], completedTaskTitle
               );
             })}
           </ol>
-          <button type="button" className={`${panelStyles.baristaIdleActionBtn} ${panelStyles.baristaIdleActionPrimary} ${styles.back}`} onClick={() => {
-            markBaristaStoryRead(scope, story, episode.id);
-            showLibrary();
-          }}>
-            읽기 완료
-          </button>
+          {visiblePanelCount === undefined && (
+            <button type="button" className={`${panelStyles.baristaIdleActionBtn} ${panelStyles.baristaIdleActionPrimary} ${styles.back}`} onClick={() => {
+              markBaristaStoryRead(scope, story, episode.id);
+              showLibrary();
+            }}>
+              읽기 완료
+            </button>
+          )}
         </section>
       ) : (
         <section className={styles.library} aria-label={`${story.title} 회차 목록`}>

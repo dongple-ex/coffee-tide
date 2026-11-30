@@ -16,7 +16,7 @@ interface StoryChoice {
   id: string;
   label: string;
   response: string;
-  scene: StorySceneChange;
+  scenes: readonly StorySceneChange[];
 }
 
 export interface StoryEpisode {
@@ -281,8 +281,8 @@ export function getStorySceneChange(
   panelIndex: number,
 ): StorySceneChange | undefined {
   for (const episode of story.episodes) {
-    const scene = getStoryChoice(episode, choices)?.scene;
-    if (scene?.episodeId === episodeId && scene.panelIndex === panelIndex) {
+    const scene = getStoryChoice(episode, choices)?.scenes.find((change) => change.episodeId === episodeId && change.panelIndex === panelIndex);
+    if (scene) {
       return scene;
     }
   }
