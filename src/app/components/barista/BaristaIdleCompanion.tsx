@@ -56,6 +56,8 @@ export function BaristaIdleCompanion({
   const [isVisible, setIsVisible] = useState(false);
   const [isCardOpen, setIsCardOpen] = useState(false);
   const [isPanelMinimized, setIsPanelMinimized] = useState(false);
+  const popupRef = useRef<HTMLDivElement>(null);
+  const mascotRef = useRef<HTMLDivElement>(null);
   const [isPipOpen, setIsPipOpen] = useState(false);
   const [isWebPipOpen, setIsWebPipOpen] = useState(false);
   const closeWebPip = useCallback(() => setIsWebPipOpen(false), []);
@@ -166,6 +168,21 @@ export function BaristaIdleCompanion({
     window.addEventListener("coffeetide:summon-barista", handleSummon);
     return () => window.removeEventListener("coffeetide:summon-barista", handleSummon);
   }, [enabled, pickNextTalk, storyOnly]);
+
+  useEffect(() => {
+    if (!enabled || !isCardOpen || isPanelMinimized) {
+      return;
+    }
+    const handleOutsideClick = ({ target }: MouseEvent) => {
+      const popup = popupRef.current;
+      if (!(target instanceof Node) || !popup || popup.contains(target) || mascotRef.current?.contains(target)) {
+        return;
+      }
+      setIsPanelMinimized(true);
+    };
+    document.addEventListener("click", handleOutsideClick, true);
+    return () => document.removeEventListener("click", handleOutsideClick, true);
+  }, [enabled, isCardOpen, isPanelMinimized]);
 
   const submitMessage = useCallback(
     async (msg: string, isVoice = false) => {
@@ -312,6 +329,7 @@ export function BaristaIdleCompanion({
       {(isVisible || story) && <>
       {/* 탭바 우측 상단에 위치할 미니 마스코트 아바타 */}
       <div 
+        ref={mascotRef}
         className={styles.baristaIdleMascotContainer}
         onClick={(e) => e.stopPropagation()}
       >
@@ -402,6 +420,7 @@ export function BaristaIdleCompanion({
           </div>
         ) : (
           <div
+            ref={popupRef}
             className={styles.baristaIdleCard}
             role="complementary"
             aria-label="바리스타 막간 토크 라운지"
