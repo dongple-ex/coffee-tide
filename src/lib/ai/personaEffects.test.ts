@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { STORY_PRESET_ID } from "./baristaStory";
 import {
   resolvePersonaKind,
   getPersonaEffect,
@@ -21,6 +22,7 @@ const ALL_KINDS: PersonaKind[] = [
   "cheerleader",
   "doggo",
   "cat_master",
+  STORY_PRESET_ID,
   "custom",
 ];
 
@@ -32,6 +34,7 @@ describe("페르소나 효과 판별", () => {
     expect(resolvePersonaKind("karina", "우리 비서")).toBe("karina");
     expect(resolvePersonaKind("doggo", "댕댕")).toBe("doggo");
     expect(resolvePersonaKind("cat_master", "야옹이")).toBe("cat_master");
+    expect(resolvePersonaKind(STORY_PRESET_ID, "카리나")).toBe(STORY_PRESET_ID);
   });
 
   it("이름에 다른 페르소나 키워드가 섞여 있어도 presetId가 이긴다", () => {
@@ -86,7 +89,7 @@ describe("페르소나별 효과 정의", () => {
     expect(getPersonaAvatar(classic, false)).toBe(classic.avatarIdle);
   });
 
-  it("13개 페르소나 전원이 서로 겹치지 않는 고유한 아바타 이미지를 갖는다", () => {
+  it("모든 페르소나가 서로 겹치지 않는 고유한 아바타 이미지를 갖는다", () => {
     const avatarList = ALL_KINDS.map((kind) => getPersonaEffect(kind).avatarIdle);
     const uniqueAvatars = new Set(avatarList);
     // 중복이 전혀 없어야 하므로 전체 개수와 Set의 크기가 같아야 함

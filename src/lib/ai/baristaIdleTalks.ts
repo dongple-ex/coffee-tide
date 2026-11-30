@@ -1,3 +1,5 @@
+import { STORY_PRESET_ID } from "./baristaStory";
+
 export type IdleTalkCategory =
   | "work_meme"       // 직장인 공감 & 칼퇴 밈
   | "trendy_meme"     // 최신 MZ & 인터넷 드립
@@ -248,7 +250,7 @@ export const IDLE_TALK_POOL: IdleMessageItem[] = [
 ];
 
 /**
- * 사용자 페르소나(12종 AI 캐릭터)의 성격에 맞는 생생한 어조 & 지문으로 변환
+ * 사용자 페르소나의 성격에 맞는 어조와 지문으로 변환
  */
 export function formatIdleTalkForPersona(
   item: IdleMessageItem,
@@ -456,6 +458,12 @@ export function formatIdleTalkForPersona(
         content: `${randomIntro}\n\n${item.emoji} "${item.text}"${punchlineText}\n\n빨리 일 치우고 간식이나 내놔라 냥! 🐱🐾`,
       };
     }
+
+    case STORY_PRESET_ID:
+      return {
+        title: `📖 ${baristaName}의 쉬는 시간`,
+        content: `(*기록장을 덮고 커피잔을 건네요*) 잠깐 쉬면서 이 얘기 들어 보실래요?\n\n${item.emoji} ${item.text}${punchlineText}\n\n천천히 쉬어요. 돌아오면 이어서 하면 되니까요.`,
+      };
 
     // 12. 에단 (barista): 클래식 바리스타 (사내 카페 10년 차 / 기획서 반려 표정 간파 맞춤 커피)
     case "barista":

@@ -35,6 +35,8 @@ import {
 } from "@/lib/types/unified";
 import type { KnowledgeEvidence } from "@/lib/knowledge/contracts";
 import { isCompletedToday, isWorkflowTask } from "@/lib/data/itemTypes";
+import { STORY_PRESET_ID } from "@/lib/ai/baristaStory";
+import { recordBaristaStoryCompletion } from "@/lib/ai/baristaStoryStorage";
 import { ACTION_LABEL, ERROR_SOURCE_LABELS, FIELD_LABEL } from "@/lib/labels";
 import {
   isWithinCollectWindow,
@@ -2214,6 +2216,19 @@ export default function Home() {
     };
   }, [workflowItems, manualItems, nowTick]);
 
+  const storyTaskTitles = useMemo(() => {
+    if (copilotConfig.presetId !== STORY_PRESET_ID) {
+      return [];
+    }
+    const today = new Date(nowTick).toDateString();
+    const isPending = (item: UnifiedData) => !item.status || item.status === "pending";
+    const todayManualTasks = restItems.filter((item) =>
+      (item.source === "manual" || item.source === "paste") && isPending(item)
+      && new Date(item.created_at).toDateString() === today,
+    );
+    return [...new Set([...todoItems.filter(isPending), ...todayManualTasks].map(({ title }) => title))].slice(0, 24);
+  }, [copilotConfig.presetId, nowTick, restItems, todoItems]);
+
   // 🔍 검색어 및 상태 필터가 적용된 파생 목록
   const { filteredTodoItems, filteredRestItems } = useMemo(() => {
     const q = taskFilterQuery.trim().toLowerCase();
@@ -2309,9 +2324,19 @@ export default function Home() {
     }
   }
 
+  function recordStoryTask(item: UnifiedData | undefined) {
+    if (copilotConfig.presetId === STORY_PRESET_ID && item && item.status !== "completed" && isWorkflowTask(item)) {
+      recordBaristaStoryCompletion(userScope ?? "guest", item.id);
+    }
+  }
+
   function setLocalStatus(id: string, status: UnifiedData["status"]) {
-    setLocalStatusHook(id, status, [...serverMails, ...browserItems]);
+    const externalItems = [...serverMails, ...browserItems];
+    setLocalStatusHook(id, status, externalItems);
     if (status === "completed") {
+      if (copilotConfig.presetId === STORY_PRESET_ID) {
+        recordStoryTask(manualItems.find((item) => item.id === id) ?? externalItems.find((item) => item.id === id));
+      }
       signalTodoCompletion();
       addAffectionExp(copilotConfig.presetId || "karina", "complete_task");
     }
@@ -2333,6 +2358,7 @@ export default function Home() {
       markBusy(item.id, true);
       try {
         await completeBrowserObsidianTask(item.id);
+        recordStoryTask(item);
         signalTodoCompletion();
         showToast("완료 도장 꾹 찍어뒀어요! (노트 체크박스도 갱신)");
         void scanBrowser();
@@ -2354,6 +2380,7 @@ export default function Home() {
       });
       const json = (await res.json()) as { message?: string; error?: string };
       if (!res.ok) throw new Error(json.error);
+      recordStoryTask(item);
       signalTodoCompletion();
       showToast(json.message ?? "완료 도장 꾹 찍어뒀어요!");
       dismissItem(item.id);
@@ -3437,6 +3464,8 @@ export default function Home() {
             )}
             <BaristaIdleCompanion
               key={userScope ?? "guest"}
+              storyScope={userScope ?? "guest"}
+              storyTaskTitles={storyTaskTitles}
               aiProvider={copilotConfig.aiProvider}
               presetId={copilotConfig.presetId}
               baristaName={copilotConfig.baristaName || "AI 바리스타"}
