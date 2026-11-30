@@ -118,13 +118,67 @@ function extractSectionContent(lines: string[], startIndex: number): string {
   return contentLines.join("\n").trim();
 }
 
-export default function MarkdownLite({ text }: { text: string }) {
+interface BriefingListItem {
+  text: string;
+  indent: number;
+  ordinal?: number;
+  topic?: string;
+  children: BriefingListItem[];
+}
+
+function renderBriefingList(items: BriefingListItem[], nested = false): ReactNode {
+  const lists: BriefingListItem[][] = [];
+  let activeTopic: BriefingListItem | undefined;
+
+  for (const item of items) {
+    if (item.ordinal === undefined && !item.topic && item.children.length === 0 && activeTopic) {
+      activeTopic.children.push(item);
+      continue;
+    }
+
+    const current = lists.at(-1);
+    if (current && (current[0].ordinal === undefined) === (item.ordinal === undefined)) {
+      current.push(item);
+    } else {
+      lists.push([item]);
+    }
+    activeTopic = item.topic && !item.children.length ? item : undefined;
+  }
+
+  return lists.map((list, index) => {
+    const start = list[0].ordinal;
+    const ListTag = start === undefined ? "ul" : "ol";
+    const className = `${styles.list} ${styles.briefingList}${nested ? ` ${styles.briefingDetails}` : ""}`;
+
+    return (
+      <ListTag key={index} className={className} start={start}>
+        {list.map((item, itemIndex) => (
+          <li key={itemIndex} value={item.ordinal}>
+            {item.topic && item.children.length > 0 ? (
+              <strong className={styles.pencilUnderline}>{item.topic}</strong>
+            ) : renderInline(item.text)}
+            {item.children.length > 0 && renderBriefingList(item.children, true)}
+          </li>
+        ))}
+      </ListTag>
+    );
+  });
+}
+
+export default function MarkdownLite({ text, briefing = false }: { text: string; briefing?: boolean }) {
   const lines = text.split(/\r?\n/);
   const blocks: ReactNode[] = [];
   let listBuffer: string[] = [];
+  let briefingItems: BriefingListItem[] = [];
+  let ancestors: BriefingListItem[] = [];
   let hasDividerCopyRendered = false;
 
   const flushList = (key: number) => {
+    if (briefingItems.length > 0) {
+      blocks.push(<Fragment key={`list-${key}`}>{renderBriefingList(briefingItems)}</Fragment>);
+      briefingItems = [];
+      ancestors = [];
+    }
     if (listBuffer.length === 0) return;
     blocks.push(
       <ul key={`ul-${key}`} className={styles.list}>
@@ -139,9 +193,32 @@ export default function MarkdownLite({ text }: { text: string }) {
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
     const trimmed = line.trim();
-    const listItem = trimmed.match(/^(?:[-*•]|\d+[.)])\s+(.+)$/);
+    const listItem = trimmed.match(/^(?:[-*•]|(\d+)[.)])\s+(.+)$/);
     if (listItem) {
-      listBuffer.push(listItem[1]);
+      const [, number, content] = listItem;
+      if (briefing) {
+        const indent = line.slice(0, line.length - line.trimStart().length).replace(/\t/g, "    ").length;
+        const boldTitle = number === undefined ? content.match(/^\*\*([^*]+)\*\*([:：]?)$/) : null;
+        const item: BriefingListItem = {
+          text: content,
+          indent,
+          ordinal: number === undefined ? undefined : Number(number),
+          topic: boldTitle ? boldTitle[1] + boldTitle[2] : undefined,
+          children: [],
+        };
+
+        while (ancestors.length > 0 && ancestors[ancestors.length - 1].indent >= indent) {
+          ancestors.pop();
+        }
+        const siblings = ancestors.at(-1)?.children ?? briefingItems;
+        siblings.push(item);
+        ancestors.push(item);
+      } else {
+        listBuffer.push(content);
+      }
+      continue;
+    }
+    if (briefing && !trimmed) {
       continue;
     }
     flushList(i);

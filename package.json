@@ -1,6 +1,6 @@
 {
   "name": "coffeetide",
-  "version": "1.2.13",
+  "version": "1.2.14",
   "private": true,
   "scripts": {
     "desktop:install": "npm --prefix desktop ci --omit=optional",

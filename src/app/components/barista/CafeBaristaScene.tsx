@@ -59,6 +59,7 @@ export function CafeBaristaScene({
   };
 
   const cutin = effect.cutin;
+  const avatarSrc = getPersonaAvatar(effect, isBrewing);
 
   return (
     <section
@@ -138,17 +139,28 @@ export function CafeBaristaScene({
         {/* ☕ 우측: 카운터 테이블 & 3D 바리스타 스테이지 */}
         <div className={styles.sceneRight}>
           <div className={styles.barCounterStage}>
-            {/* 3D 바리스타 액터 (마우스 3D 시선 추적 & 페르소나별 파티클) */}
-            <div className={styles.stageBaristaActor}>
-              <InteractiveBarista3D
-                size={compact ? 125 : 140}
-                imageSrc={getPersonaAvatar(effect, isBrewing)}
-                isBrewing={isBrewing}
-                personaName={baristaName}
-                presetId={presetId}
+            {compact ? (
+              <button
+                type="button"
+                className={styles.stagePortrait}
                 onClick={() => handleRingBell()}
-              />
-            </div>
+                aria-label={`${baristaName}에게 음료 주문하기`}
+              >
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src={avatarSrc} alt={`${baristaName} 사진`} />
+              </button>
+            ) : (
+              <div className={styles.stageBaristaActor}>
+                <InteractiveBarista3D
+                  size={140}
+                  imageSrc={avatarSrc}
+                  isBrewing={isBrewing}
+                  personaName={baristaName}
+                  presetId={presetId}
+                  onClick={() => handleRingBell()}
+                />
+              </div>
+            )}
 
             {/* 🪑 원목 카운터 테이블 3D 상판 (인터랙티브 바) */}
             <div className={styles.counterTable}>

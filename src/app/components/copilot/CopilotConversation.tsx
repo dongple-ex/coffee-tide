@@ -78,7 +78,7 @@ export function CopilotConversation({
           {sparkLoading ? (
             <p className={styles.sparkAutonomousEmpty}>최신 Gemini Spark 브리핑을 확인하고 있습니다…</p>
           ) : sparkBriefing ? (
-            <MarkdownLite text={sparkBriefing} />
+            <MarkdownLite text={sparkBriefing} briefing />
           ) : (
             <p className={styles.sparkAutonomousEmpty}>
               최근 24시간 동안 수신된 Gemini Spark 브리핑이 없습니다.
@@ -215,7 +215,7 @@ export function CopilotConversation({
                       </button>
                     </div>
                   )}
-                  <MarkdownLite text={pair.aiText} />
+                  <MarkdownLite text={pair.aiText} briefing={!isNaturalConversation} />
                   {!isNaturalConversation && (
                     <EvidencePanel evidences={pair.evidences} onCompleteItem={onCompleteItem} />
                   )}

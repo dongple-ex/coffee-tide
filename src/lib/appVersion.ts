@@ -2,7 +2,7 @@
  * 사용자에게 표시하는 coffeeTide 버전 — 설정 화면 및 What's New 모달에 노출된다.
  * 릴리스 시 package.json과 함께 갱신할 것. (version.test.ts에서 동기화 검증)
  */
-export const APP_VERSION = "v1.2.13";
+export const APP_VERSION = "v1.2.14";
 
 export const LS_LAST_SEEN_VERSION = "coffeetide_last_seen_version";
 
@@ -21,6 +21,24 @@ export interface ReleaseNote {
 }
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: "v1.2.14",
+    date: "2026-11-30",
+    title: "브리핑 표시와 모바일 카페 사진 개선",
+    summary: "브리핑에서 소제목과 하위 항목을 쉽게 구분하고, 좁은 화면에서도 카페 라운지의 캐릭터 사진을 온전히 볼 수 있습니다.",
+    items: [
+      {
+        type: "enhance",
+        title: "브리핑 소제목과 하위 목록 표시",
+        description: "업무 브리핑과 Spark 브리핑의 소제목에 밑줄을 넣고 관련 항목을 들여씁니다. 긴 제목과 링크는 작은 화면에서도 줄을 바꿔 표시합니다.",
+      },
+      {
+        type: "fix",
+        title: "모바일 카페 라운지 사진 겹침 수정",
+        description: "사진을 원본 비율로 표시하고 카운터와 간격을 둡니다. 사진이나 카운터 벨로 음료를 주문할 수 있습니다.",
+      },
+    ],
+  },
   {
     version: "v1.2.13",
     date: "2026-11-30",
