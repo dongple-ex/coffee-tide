@@ -2,7 +2,7 @@
  * 사용자에게 표시하는 coffeeTide 버전 — 설정 화면 및 What's New 모달에 노출된다.
  * 릴리스 시 package.json과 함께 갱신할 것. (version.test.ts에서 동기화 검증)
  */
-export const APP_VERSION = "v1.2.11";
+export const APP_VERSION = "v1.2.12";
 
 export const LS_LAST_SEEN_VERSION = "coffeetide_last_seen_version";
 
@@ -21,6 +21,24 @@ export interface ReleaseNote {
 }
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: "v1.2.12",
+    date: "2026-11-30",
+    title: "스토리모드 · 오늘 나의 일과가 웹툰으로",
+    summary: "설정의 스토리모드에서 윤서진을 선택하면 캐릭터 대화창에서 《야간기록실》을 읽을 수 있습니다.",
+    items: [
+      {
+        type: "feat",
+        title: "바리스타 대화창에서 읽는 웹툰",
+        description: "윤서진의 첫 교대부터 수석 기록관이 되기까지 6화로 이어집니다. 각 화에 삽화 3장이 들어 있습니다.",
+      },
+      {
+        type: "feat",
+        title: "오늘 할 일에서 찾는 이야기 단서",
+        description: "오늘 할 일의 단어가 장면 속 대사에 등장합니다. 스토리모드에서 업무를 완료하면 다음 화가 열립니다.",
+      },
+    ],
+  },
   {
     version: "v1.2.11",
     date: "2026-11-10",
