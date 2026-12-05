@@ -509,6 +509,7 @@ export async function POST(request: NextRequest) {
         history,
         allowCloudTools: conversationRoute.allowCloudTools,
         companionContext,
+        evidenceItemIds: evidences.map((evidence) => evidence.itemId),
       }
     );
 

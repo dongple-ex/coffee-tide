@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("server-only", () => ({}));
 import { askCopilot, generateGeminiContent, resetGeminiCooldown } from "./gemini";
+import type { UnifiedData } from "@/lib/types/unified";
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -98,5 +99,82 @@ describe("generateGeminiContent model fallback & GEMINI_MODEL override", () => {
     fetchMock.mockResolvedValueOnce(jsonResponse({ error: { code: 429 } }, 429));
     await expect(generateGeminiContent({ contents: [] })).rejects.toThrow("quota exceeded");
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("askCopilot retrieved evidence context", () => {
+  const fetchMock = vi.fn<typeof fetch>();
+  const archiveItem = {
+    id: "archive:canvas:doc-1",
+    source: "local_doc",
+    sourceApp: "완료 문서 아카이브",
+    title: "고객 회의록 아카이브",
+    content: "ARCHIVE_EXCERPT 후속 업무 3건",
+    created_at: "2026-11-01T00:00:00.000Z",
+    author: { name: "CoffeeTide 아카이브" },
+    url: "#archive",
+    category: "reference",
+    status: "completed",
+  } as UnifiedData;
+  const unrelatedCompleted = {
+    ...archiveItem,
+    id: "task-done",
+    source: "manual",
+    title: "UNRELATED_COMPLETED 지난주 정리",
+    content: "이미 끝난 일",
+    category: "action_required",
+  } as UnifiedData;
+  const openTask = {
+    ...archiveItem,
+    id: "task-open",
+    source: "manual",
+    title: "OPEN_TASK 견적서 보내기",
+    content: "고객에게 견적서 발송",
+    category: "action_required",
+    status: "pending",
+  } as UnifiedData;
+
+  beforeEach(() => {
+    resetGeminiCooldown();
+    fetchMock.mockReset();
+    fetchMock.mockResolvedValue(
+      jsonResponse({ candidates: [{ content: { parts: [{ text: "근거 기반 응답" }] } }] })
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubEnv("GEMINI_API_KEY", "test-api-key");
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    resetGeminiCooldown();
+  });
+
+  function sentBody(): string {
+    return fetchMock.mock.calls.map((call) => String(call[1]?.body ?? "")).join("\n");
+  }
+
+  it("sends completed items that were retrieved as evidence to Gemini", async () => {
+    await askCopilot(
+      "고객 회의 후속 업무 알려줘",
+      [archiveItem, unrelatedCompleted, openTask],
+      "Asia/Seoul",
+      undefined,
+      undefined,
+      { evidenceItemIds: [archiveItem.id] }
+    );
+
+    const body = sentBody();
+    expect(body).toContain("ARCHIVE_EXCERPT");
+    expect(body).toContain("OPEN_TASK");
+    expect(body).not.toContain("UNRELATED_COMPLETED");
+  });
+
+  it("keeps excluding completed items when no evidence ids are given", async () => {
+    await askCopilot("고객 회의 후속 업무 알려줘", [archiveItem, openTask], "Asia/Seoul");
+
+    const body = sentBody();
+    expect(body).toContain("OPEN_TASK");
+    expect(body).not.toContain("ARCHIVE_EXCERPT");
   });
 });
