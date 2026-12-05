@@ -245,6 +245,7 @@ export interface CopilotConversationOptions {
   history?: ConversationHistoryTurn[];
   allowCloudTools?: boolean;
   companionContext?: string;
+  evidenceItemIds?: string[];
 }
 
 function functionCalls(content?: GeminiContent): GeminiFunctionCall[] {
@@ -455,15 +456,21 @@ export async function askCopilot(
     companionContext: conversationOptions?.companionContext,
   });
 
+  const evidenceItemIds = new Set(conversationOptions?.evidenceItemIds ?? []);
   const context = items
     // 최근 Spark 리포트는 완료 상태여도 자동 브리핑의 근거이므로 전달한다.
-    .filter((i) => i.source === "spark" || (i.status !== "completed" && i.status !== "dismissed"))
+    .filter((i) =>
+      i.source === "spark" ||
+      evidenceItemIds.has(i.id) ||
+      (i.status !== "completed" && i.status !== "dismissed")
+    )
     .map((i) => ({
       source: i.source,
       sourceApp: i.sourceApp,
       title: i.title,
       content: i.content.slice(0, 300),
       category: i.category,
+      status: i.status,
       created_at: i.created_at,
       author: i.author.name,
     }));
