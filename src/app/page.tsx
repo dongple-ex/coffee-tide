@@ -4119,7 +4119,6 @@ export default function Home() {
               sparkBriefing={sparkEnabled ? sparkBriefing : null}
               hasItems={merged.length > 0}
               baristaName={copilotConfig.baristaName || "AI 바리스타"}
-              presetId={copilotConfig.presetId}
               expandedKeys={expandedQaKeys}
               unreadKeys={unreadQaKeys}
               onToggleExpand={toggleQaPair}
