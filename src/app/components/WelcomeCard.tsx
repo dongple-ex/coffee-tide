@@ -205,7 +205,7 @@ export function WelcomeCard({
             <BaristaBrewing
               size={compact ? 56 : 72}
               isBrewing={true}
-              showBubbleOnHover={true}
+              showSpeechBubble={false}
               personaName={personaName}
               presetId={presetId}
               onClick={() => {

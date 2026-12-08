@@ -5826,7 +5826,6 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  filter: drop-shadow(0 2px 4px rgba(0,0,0,0.2));
 }
 .baristaIdleMascotCharacter:hover {
   transform: scale(1.1);

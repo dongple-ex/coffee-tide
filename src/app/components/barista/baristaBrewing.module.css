@@ -229,6 +229,11 @@
   border-color: var(--persona-accent, #f59e0b);
 }
 
+.baristaContainer .interactive3dCard,
+.baristaContainer .interactive3dContainer:hover .interactive3dCard {
+  box-shadow: none;
+}
+
 .interactiveGlare {
   position: absolute;
   inset: 0;
