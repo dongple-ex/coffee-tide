@@ -5,13 +5,15 @@ import Image from "next/image";
 import IcedAmericano from "./icedAmericano";
 import { UiIcon } from "./UiIcon";
 import { useHasUnseenUpdate } from "@/lib/appVersion";
-import yearEndTitle from "./brand/coffee-tide-year-end-2026.webp";
+import darkYearEndTitle from "./brand/coffee-tide-year-end-2026.webp";
+import lightYearEndTitle from "./brand/coffee-tide-year-end-light-2026.webp";
 import styles from "../page.module.css";
 import headerStyles from "./headerControls.module.css";
 
 export type Theme = "dark" | "light" | "simple" | "notebook" | "coffee" | "mega" | "kustom";
 
 export interface HeaderControlsProps {
+  theme: Theme;
   onLogoutHandoff: () => void;
   showConn: boolean;
   onToggleConn: () => void;
@@ -28,6 +30,7 @@ interface BeforeInstallPromptEvent extends Event {
 }
 
 export function HeaderControls({
+  theme,
   onLogoutHandoff,
   showConn,
   onToggleConn,
@@ -37,8 +40,9 @@ export function HeaderControls({
   onOpenArchive,
 }: HeaderControlsProps) {
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
-  const [titleImageFailed, setTitleImageFailed] = useState(false);
+  const [failedTitleSource, setFailedTitleSource] = useState<string | null>(null);
   const hasUpdate = useHasUnseenUpdate();
+  const yearEndTitle = theme === "light" || theme === "notebook" || theme === "mega" ? lightYearEndTitle : darkYearEndTitle;
 
   useEffect(() => {
     const handleBeforeInstallPrompt = (e: Event) => {
@@ -64,18 +68,20 @@ export function HeaderControls({
     <header className={styles.header}>
       <div className={styles.headerRow}>
         <div className={styles.headerGroupLeft}>
-          {titleImageFailed ? (
+          {failedTitleSource === yearEndTitle.src ? (
             <div className={styles.logo}>
               <IcedAmericano size={30} textMode="lid" /> coffee<span>Tide</span>
             </div>
           ) : (
             <Image
+              key={yearEndTitle.src}
               className={headerStyles.titleArtwork}
               src={yearEndTitle}
               alt="coffee Tide"
               loading="eager"
               unoptimized
-              onError={() => setTitleImageFailed(true)}
+              onLoad={() => setFailedTitleSource(null)}
+              onError={() => setFailedTitleSource(yearEndTitle.src)}
             />
           )}
         </div>

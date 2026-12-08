@@ -3263,6 +3263,7 @@ export default function Home() {
       data-compact-tab={activeCompactTab}
     >
       <HeaderControls
+        theme={theme}
         onLogoutHandoff={() => void handleLogoutHandoff()}
         showConn={showConn}
         onToggleConn={() => setShowConn((v) => !v)}
