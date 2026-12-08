@@ -1,10 +1,13 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
+import Image from "next/image";
 import IcedAmericano from "./icedAmericano";
 import { UiIcon } from "./UiIcon";
 import { useHasUnseenUpdate } from "@/lib/appVersion";
+import yearEndTitle from "./brand/coffee-tide-year-end-2026.webp";
 import styles from "../page.module.css";
+import headerStyles from "./headerControls.module.css";
 
 export type Theme = "dark" | "light" | "simple" | "notebook" | "coffee" | "mega" | "kustom";
 
@@ -34,6 +37,7 @@ export function HeaderControls({
   onOpenArchive,
 }: HeaderControlsProps) {
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const [titleImageFailed, setTitleImageFailed] = useState(false);
   const hasUpdate = useHasUnseenUpdate();
 
   useEffect(() => {
@@ -60,9 +64,20 @@ export function HeaderControls({
     <header className={styles.header}>
       <div className={styles.headerRow}>
         <div className={styles.headerGroupLeft}>
-          <div className={styles.logo}>
-            <IcedAmericano size={30} textMode="lid" /> coffee<span>Tide</span>
-          </div>
+          {titleImageFailed ? (
+            <div className={styles.logo}>
+              <IcedAmericano size={30} textMode="lid" /> coffee<span>Tide</span>
+            </div>
+          ) : (
+            <Image
+              className={headerStyles.titleArtwork}
+              src={yearEndTitle}
+              alt="coffee Tide"
+              loading="eager"
+              unoptimized
+              onError={() => setTitleImageFailed(true)}
+            />
+          )}
         </div>
 
         <div className={styles.headerActionsRight}>
