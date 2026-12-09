@@ -1,3 +1,7 @@
+header > .headerLayout {
+  align-items: start;
+}
+
 .titleArtwork {
   display: block;
   width: clamp(10.75rem, 46vw, 15rem);

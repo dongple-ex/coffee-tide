@@ -87,16 +87,6 @@ export function HeaderControls({
         </div>
 
         <div className={`${styles.headerActionsRight} ${headerStyles.actionGroup}`}>
-          {deferredPrompt && (
-            <button
-              className={`${styles.logoutBtnSmall} ${headerStyles.installAction}`}
-              style={{ backgroundColor: "var(--accent)", color: "#fff", borderColor: "transparent" }}
-              onClick={handleInstallClick}
-              title="독립된 창과 백그라운드 푸시 알림을 지원하는 크롬 앱(PWA) 설치"
-            >
-              앱 설치
-            </button>
-          )}
           {canvasEnabled && onToggleCanvas && (
             <button
               className={`${styles.connMenuBtn} ${headerStyles.iconButton} ${isCanvasOpen ? styles.settingsTabBtnActive : ""}`}
@@ -138,6 +128,16 @@ export function HeaderControls({
           <button className={styles.logoutBtnSmall} onClick={onLogoutHandoff}>
             퇴근하기
           </button>
+          {deferredPrompt && (
+            <button
+              className={`${styles.logoutBtnSmall} ${headerStyles.installAction}`}
+              style={{ backgroundColor: "var(--accent)", color: "#fff", borderColor: "transparent" }}
+              onClick={handleInstallClick}
+              title="독립된 창과 백그라운드 푸시 알림을 지원하는 크롬 앱(PWA) 설치"
+            >
+              앱 설치
+            </button>
+          )}
         </div>
       </div>
     </header>
