@@ -26,6 +26,8 @@ export const LS_YOUTUBE_CONTINUITY = "ct_youtube_continuity_v1";
 export const LS_COMPACT_MODE = "ct_compact_mode";
 export const LS_COMMUTE_TIMETABLES = "ct_commute_timetables";
 export const LS_CANVAS_ENABLED = "ct_exp_canvas_enabled";
+export const LS_SETTINGS_META = "ct_settings_meta";
+export const LS_SETTINGS_SYNCED = "ct_settings_synced";
 export const YOUTUBE_BUNDLES_CHANGED_EVENT = "ct:youtube-bundles-changed";
 
 import type { CommuteTimetable } from "./types/commute";

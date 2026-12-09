@@ -7,11 +7,15 @@ CREATE TABLE IF NOT EXISTS public.user_profiles (
   brief_time TEXT DEFAULT '18:00',
   commute_config JSONB,
   dismissed_ids TEXT[] NOT NULL DEFAULT '{}',
+  settings JSONB NOT NULL DEFAULT '{}'::jsonb,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now())
 );
 
 ALTER TABLE public.user_profiles
   ADD COLUMN IF NOT EXISTS dismissed_ids TEXT[] NOT NULL DEFAULT '{}';
+
+ALTER TABLE public.user_profiles
+  ADD COLUMN IF NOT EXISTS settings JSONB NOT NULL DEFAULT '{}'::jsonb;
 
 CREATE TABLE IF NOT EXISTS public.unified_items (
   id TEXT NOT NULL,
