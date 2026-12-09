@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useState, useCallback } from "react";
+import React, { useState, useCallback, useEffect, useRef } from "react";
+import { LS_SCRATCHPAD_CONTENT, SCRATCHPAD_CHANGED_EVENT } from "@/lib/localStore";
 import styles from "./ScratchpadWidget.module.css";
 import { UiIcon } from "../UiIcon";
 
@@ -14,7 +15,6 @@ export interface ScratchpadWidgetProps {
   className?: string;
 }
 
-const LS_SCRATCHPAD_CONTENT = "ct_scratchpad_content";
 const LS_SCRATCHPAD_OPEN = "ct_scratchpad_open";
 
 /**
@@ -48,8 +48,33 @@ export function ScratchpadWidget({
   });
 
   const [hasSavedNotice, setHasSavedNotice] = useState(false);
+  const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // 내용 변경 시 로컬 스토리지 저장
+  useEffect(() => {
+    const applyFromStorage = () => {
+      try {
+        setContent(localStorage.getItem(LS_SCRATCHPAD_CONTENT) || "");
+      } catch {
+        // ignore
+      }
+    };
+    const handleCloudEvent = (event: Event) => {
+      const detail = (event as CustomEvent<{ source?: string }>).detail;
+      if (detail?.source === "cloud") applyFromStorage();
+    };
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key === LS_SCRATCHPAD_CONTENT) applyFromStorage();
+    };
+    window.addEventListener(SCRATCHPAD_CHANGED_EVENT, handleCloudEvent);
+    window.addEventListener("storage", handleStorage);
+    return () => {
+      window.removeEventListener(SCRATCHPAD_CHANGED_EVENT, handleCloudEvent);
+      window.removeEventListener("storage", handleStorage);
+      if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
+    };
+  }, []);
+
+  // 내용 변경 시 로컬 스토리지 저장 및 1초 디바운스로 클라우드 동기화 브리지 알림
   const handleChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     const val = e.target.value;
     setContent(val);
@@ -58,6 +83,12 @@ export function ScratchpadWidget({
     } catch {
       // ignore
     }
+    if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
+    syncTimerRef.current = setTimeout(() => {
+      window.dispatchEvent(
+        new CustomEvent(SCRATCHPAD_CHANGED_EVENT, { detail: { source: "local" } })
+      );
+    }, 1000);
   };
 
   // 접기/펼치기 토글
@@ -106,8 +137,12 @@ export function ScratchpadWidget({
     if (!content.trim()) return;
     if (window.confirm("스크래치패드의 내용을 비우시겠습니까?")) {
       setContent("");
+      if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
       try {
-        localStorage.removeItem(LS_SCRATCHPAD_CONTENT);
+        localStorage.setItem(LS_SCRATCHPAD_CONTENT, "");
+        window.dispatchEvent(
+          new CustomEvent(SCRATCHPAD_CHANGED_EVENT, { detail: { source: "local" } })
+        );
       } catch {
         // ignore
       }

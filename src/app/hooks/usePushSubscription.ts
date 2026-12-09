@@ -205,7 +205,7 @@ export function usePushSubscription(options: UsePushSubscriptionOptions) {
   }, [pushEndpoint, showToast]);
 
   const saveBriefTime = useCallback(
-    async (next: string) => {
+    async (next: string, options?: { silent?: boolean }) => {
       setBriefTime(next);
       saveLS(LS_BRIEF_TIME, next);
       if (!pushEndpoint) return;
@@ -222,7 +222,7 @@ export function usePushSubscription(options: UsePushSubscriptionOptions) {
             timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
           }),
         });
-        if (res.ok) {
+        if (res.ok && !options?.silent) {
           showToast?.(`아침 브리핑 시간을 ${next}으로 변경했습니다.`);
         }
       } catch {

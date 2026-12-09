@@ -4,12 +4,19 @@ import { CustomWidgetConfig } from "@/app/components/CustomNewsWidget";
 import { AutomationRule } from "../automation/rules";
 import { getActiveDbProvider } from "./client";
 import { mapUnifiedItemFromDb } from "../data/mappers";
+import {
+  mergeSettingsEnvelopes,
+  parseDbSettingsEnvelopes,
+  shouldReplaceCollection,
+  type UserSettingsEnvelopeMap,
+} from "../sync/settingsMerge";
 
 export interface UserCloudState {
   items: UnifiedData[];
   widgets: CustomWidgetConfig[];
   rules: AutomationRule[];
   dismissedIds: string[];
+  settings?: UserSettingsEnvelopeMap;
 }
 
 type DbRow = Record<string, unknown>;
@@ -19,7 +26,7 @@ async function supabaseSyncGet(
   userId: string
 ): Promise<UserCloudState | null> {
   const [profileResult, itemsResult, widgetsResult, rulesResult] = await Promise.all([
-    supabase.from("user_profiles").select("dismissed_ids").eq("id", userId).maybeSingle(),
+    supabase.from("user_profiles").select("dismissed_ids, settings").eq("id", userId).maybeSingle(),
     supabase.from("unified_items").select("*").eq("user_id", userId),
     supabase.from("user_widgets").select("*").eq("user_id", userId),
     supabase.from("user_rules").select("*").eq("user_id", userId),
@@ -56,8 +63,9 @@ async function supabaseSyncGet(
   const dismissedIds = Array.isArray(profileResult.data?.dismissed_ids)
     ? profileResult.data.dismissed_ids.map(String)
     : [];
+  const settings = parseDbSettingsEnvelopes(profileResult.data?.settings);
 
-  return { items, widgets, rules, dismissedIds };
+  return { items, widgets, rules, dismissedIds, ...(settings ? { settings } : {}) };
 }
 
 async function replaceUserRows(
@@ -105,10 +113,29 @@ async function supabaseSyncSave(
   email: string,
   state: UserCloudState
 ): Promise<boolean> {
+  const existingProfileResult = await supabase
+    .from("user_profiles")
+    .select("dismissed_ids, settings")
+    .eq("id", userId)
+    .maybeSingle();
+
+  if (existingProfileResult.error) {
+    console.error("[supabaseSyncSave] Profile read failed", existingProfileResult.error.message);
+    return false;
+  }
+
+  const existingDismissed = Array.isArray(existingProfileResult.data?.dismissed_ids)
+    ? existingProfileResult.data.dismissed_ids.map(String)
+    : [];
+  const existingSettings = parseDbSettingsEnvelopes(existingProfileResult.data?.settings);
+  const mergedSettings = mergeSettingsEnvelopes(existingSettings, state.settings);
+  const mergedDismissedIds = Array.from(new Set([...existingDismissed, ...(state.dismissedIds || [])]));
+
   const profileResult = await supabase.from("user_profiles").upsert({
     id: userId,
     email,
-    dismissed_ids: state.dismissedIds,
+    dismissed_ids: mergedDismissedIds,
+    settings: mergedSettings,
     updated_at: new Date().toISOString(),
   });
   if (profileResult.error) {
@@ -133,10 +160,15 @@ async function supabaseSyncSave(
     enabled: rule.enabled,
   }));
 
-  const results = await Promise.all([
-    replaceUserRows(supabase, "user_widgets", userId, dbWidgets),
-    replaceUserRows(supabase, "user_rules", userId, dbRules),
-  ]);
+  const tasks: Array<Promise<boolean>> = [];
+  if (shouldReplaceCollection(existingSettings?.widgets?.updatedAt, state.settings?.widgets?.updatedAt)) {
+    tasks.push(replaceUserRows(supabase, "user_widgets", userId, dbWidgets));
+  }
+  if (shouldReplaceCollection(existingSettings?.rules?.updatedAt, state.settings?.rules?.updatedAt)) {
+    tasks.push(replaceUserRows(supabase, "user_rules", userId, dbRules));
+  }
+
+  const results = await Promise.all(tasks);
   return results.every(Boolean);
 }
 

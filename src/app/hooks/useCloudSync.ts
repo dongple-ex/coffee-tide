@@ -21,6 +21,7 @@ import {
 } from "@/lib/browser/workspaceDb";
 import { mergeItemChanges } from "@/lib/sync/merge";
 import { buildConflictResolutionPlan } from "@/lib/sync/conflictResolution";
+import { mergeUserCloudSettings } from "@/lib/sync/settingsMerge";
 import { generateId } from "@/lib/ids";
 
 export type SyncStatus = "idle" | "syncing" | "synced" | "error" | "guest" | "offline";
@@ -328,18 +329,29 @@ export function useCloudSync(ownerScope: string = "guest") {
       // 설정 동기화 실패는 업무 병합을 막지 않습니다.
     }
 
+    const mergedSettingsBundle = mergeUserCloudSettings({
+      cloud: cloudSettings
+        ? {
+            widgets: cloudSettings.widgets || [],
+            rules: cloudSettings.rules || [],
+            dismissedIds: cloudSettings.dismissedIds || [],
+            settings: cloudSettings.settings,
+          }
+        : null,
+      local: {
+        widgets: localState?.widgets || [],
+        rules: localState?.rules || [],
+        dismissedIds: localState?.dismissedIds || [],
+        settings: localState?.settings,
+      },
+    });
+
     return {
       items: mergedItems,
-      widgets: mergeByKey(cloudSettings?.widgets || [], localState?.widgets || [], (widget) => widget.id),
-      rules: mergeByKey(
-        cloudSettings?.rules || [],
-        localState?.rules || [],
-        (rule) => rule.id ?? `${rule.field}:${rule.action}:${rule.value}`
-      ),
-      dismissedIds: Array.from(new Set([
-        ...(cloudSettings?.dismissedIds || []),
-        ...(localState?.dismissedIds || []),
-      ])),
+      widgets: mergedSettingsBundle.widgets,
+      rules: mergedSettingsBundle.rules,
+      dismissedIds: mergedSettingsBundle.dismissedIds,
+      ...(mergedSettingsBundle.settings ? { settings: mergedSettingsBundle.settings } : {}),
     };
   }, [ownerScope, pullChanges]);
 
@@ -349,13 +361,29 @@ export function useCloudSync(ownerScope: string = "guest") {
     settingsTimerRef.current = setTimeout(() => {
       const latest = latestSettingsRef.current;
       if (!latest) return;
+      if (!navigator.onLine || providerRef.current !== "supabase") return;
       void fetch("/api/user/sync", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ state: latest }),
-      });
+      })
+        .then((res) => {
+          if (res.status === 401) {
+            updateProvider("guest");
+            setSyncStatus("guest");
+            return;
+          }
+          if (!res.ok) {
+            setSyncStatus("error");
+            setErrorMessage("사용자 설정 동기화 저장에 실패했습니다.");
+          }
+        })
+        .catch(() => {
+          setSyncStatus(navigator.onLine ? "error" : "offline");
+          setErrorMessage("사용자 설정 동기화 저장에 실패했습니다.");
+        });
     }, 1000);
-  }, []);
+  }, [updateProvider]);
 
   const syncUserData = useCallback(async (data: UserCloudState | WorkspaceItem[]) => {
     const state: UserCloudState = Array.isArray(data)

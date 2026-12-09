@@ -130,6 +130,7 @@ export async function flushMutationQueue(
 
     const data: SyncMutationsResponse = await res.json();
     const appliedIds: string[] = [];
+    const completedReceipts: Array<{ itemId: string; mutationId: string }> = [];
     let appliedCount = 0;
     let duplicateCount = 0;
     let conflictCount = 0;
@@ -144,6 +145,12 @@ export async function flushMutationQueue(
           await idbDeleteItems(ownerScope, [result.serverItem.id]);
         } else if (result.serverItem) {
           await idbSaveItems(ownerScope, [result.serverItem]);
+          if (result.serverItem.status === "completed") {
+            completedReceipts.push({
+              itemId: result.serverItem.id,
+              mutationId: result.mutationId,
+            });
+          }
         }
       } else if (result.status === "conflict" && result.serverItem) {
         conflictCount++;
@@ -181,6 +188,14 @@ export async function flushMutationQueue(
 
     if (appliedIds.length > 0) {
       await idbRemoveMutations(ownerScope, appliedIds);
+    }
+
+    if (completedReceipts.length > 0 && typeof window !== "undefined") {
+      window.dispatchEvent(
+        new CustomEvent("coffeetide:task-completed-synced", {
+          detail: { receipts: completedReceipts },
+        })
+      );
     }
 
     return {

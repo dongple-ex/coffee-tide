@@ -43,6 +43,50 @@ type CompanionContextFailure = { ok: false; response: NextResponse };
 
 export type CompanionServerContext = CompanionContextSuccess | CompanionContextFailure;
 
+export type AffectionServerContext =
+  | {
+      ok: true;
+      user: User;
+      userId: string;
+      supabase: SupabaseClient;
+      admin: SupabaseClient;
+      repo: SupabaseCompanionRepository;
+    }
+  | CompanionContextFailure;
+
+/**
+ * 페르소나 호감도(companion_profiles) 전용 인증 컨텍스트 (Option B)
+ * - 장기 기억과 달리 호감도 점수는 로그인 사용자에게 기본 동기화합니다.
+ */
+export async function requireAffectionContext(): Promise<AffectionServerContext> {
+  const auth = await requireSupabaseUser("호감도 동기화는 로그인이 필요합니다.");
+  if (!auth.ok) return auth;
+
+  const admin = createAdminSupabaseClient();
+  if (!admin) {
+    return {
+      ok: false,
+      response: NextResponse.json(
+        {
+          success: false,
+          error: "companion_service_unavailable",
+          message: "컴패니언 서버 저장소 설정이 필요합니다.",
+        },
+        { status: 503 }
+      ),
+    };
+  }
+
+  return {
+    ok: true,
+    user: auth.user,
+    userId: auth.user.id,
+    supabase: auth.supabase,
+    admin,
+    repo: new SupabaseCompanionRepository(auth.supabase, auth.user.id, admin),
+  };
+}
+
 export async function requireCompanionContext(
   options: CompanionContextOptions = {}
 ): Promise<CompanionServerContext> {
@@ -128,7 +172,19 @@ export function isValidUuid(value: string): boolean {
 
 export function isSameOriginRequest(request: Request): boolean {
   const origin = request.headers.get("origin");
-  return !origin || origin === new URL(request.url).origin;
+  if (!origin) return true;
+  try {
+    const originUrl = new URL(origin);
+    const requestUrl = new URL(request.url);
+    if (originUrl.origin === requestUrl.origin) return true;
+    const forwardedHost = request.headers.get("x-forwarded-host")?.split(",")[0]?.trim();
+    const host = forwardedHost || request.headers.get("host")?.trim();
+    const forwardedProto = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim();
+    const expectedProto = forwardedProto ? `${forwardedProto}:` : requestUrl.protocol;
+    return Boolean(host && originUrl.host === host && originUrl.protocol === expectedProto);
+  } catch {
+    return false;
+  }
 }
 
 export async function applyCompanionEventWithRetry(params: {
@@ -154,10 +210,22 @@ export async function applyCompanionEventWithRetry(params: {
       events: [event, ...existingPersonaEvents],
     });
     const now = Date.now();
+    const nextCompletedTasksCount =
+      event.eventType === "task_completed"
+        ? profile.completedTasksCount + 1
+        : event.eventType === "legacy_relationship_imported" &&
+            typeof event.payload.legacyCompletedTasksCount === "number" &&
+            Number.isFinite(event.payload.legacyCompletedTasksCount)
+          ? Math.max(
+              profile.completedTasksCount,
+              Math.min(10000, Math.max(0, Math.round(event.payload.legacyCompletedTasksCount)))
+            )
+          : profile.completedTasksCount;
     const nextProfile: CompanionProfile = {
       ...profile,
       bondExp: evaluation.bondExp,
       relationshipLevel: evaluation.relationshipLevel,
+      completedTasksCount: nextCompletedTasksCount,
       lastInteractionAt: now,
       version: profile.version + 1,
       updatedAt: now,

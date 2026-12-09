@@ -7,6 +7,7 @@ import {
   CompanionAuthority,
   CompanionEventPayload,
 } from "./contracts";
+import { normalizeLegacyImportExp } from "./relationshipEngine";
 
 export const COMPANION_POLICY_VERSION = "2026-09-01";
 export const DAILY_MAX_TOTAL_BOND_EXP = 60;
@@ -208,6 +209,31 @@ export function createCompanionDomainEvent(params: {
   }
 
   // 2. 기본 EXP 결정 (서버 정책 기준)
+  if (params.eventType === "legacy_relationship_imported") {
+    const legacyExp =
+      typeof payload.legacyExp === "number" && Number.isFinite(payload.legacyExp)
+        ? normalizeLegacyImportExp(payload.legacyExp)
+        : 0;
+    return {
+      id: crypto.randomUUID ? crypto.randomUUID() : `evt_${Date.now()}_${Math.random()}`,
+      userId: params.userId,
+      personaId: params.personaId,
+      eventType: params.eventType,
+      authority: params.authority,
+      sourceItemId: params.sourceItemId,
+      sourceVersion: params.sourceVersion,
+      sourceReceiptId: params.sourceReceiptId,
+      idempotencyKey,
+      payload,
+      bondDelta: legacyExp,
+      policyVersion: COMPANION_POLICY_VERSION,
+      creditedDay,
+      creditedTimezone: timezone,
+      occurredAt,
+      createdAt: Date.now(),
+    };
+  }
+
   let rawExp = EVENT_EXP_POLICY[params.eventType]?.defaultExp ?? 0;
 
   // 세부 가중치 규칙: 계획된 중요 업무 완료 시 +12
@@ -228,7 +254,11 @@ export function createCompanionDomainEvent(params: {
     .reduce((sum, e) => sum + e.bondDelta, 0);
 
   const currentTotalDayExp = dayEvents
-    .filter((e) => e.creditedDay === creditedDay)
+    .filter(
+      (e) =>
+        e.creditedDay === creditedDay &&
+        e.eventType !== "legacy_relationship_imported"
+    )
     .reduce((sum, e) => sum + e.bondDelta, 0);
 
   const typeLimit =

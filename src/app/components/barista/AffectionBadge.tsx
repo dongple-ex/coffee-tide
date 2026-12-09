@@ -42,6 +42,7 @@ export function AffectionBadge({
       const customEvent = e as CustomEvent;
       if (customEvent.detail && customEvent.detail.presetId === presetId) {
         setAffection(getAffectionState(presetId));
+        if (customEvent.detail.silent) return;
         setLastGainedText(`+${customEvent.detail.gainedExp} EXP (${customEvent.detail.actionLabel})`);
         setShowToastGlow(true);
 
