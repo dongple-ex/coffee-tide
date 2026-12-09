@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { YouTubeBundle } from "@/lib/types/youtube";
 import { DEFAULT_YOUTUBE_BUNDLES } from "@/lib/youtube/presets";
 import {
@@ -31,6 +31,20 @@ export function YouTubeBundleSection({ onNotify }: Props) {
   const [newChannelName, setNewChannelName] = useState("");
   const [newChannelRss, setNewChannelRss] = useState("");
   const [targetBundleId, setTargetBundleId] = useState<string>(bundles[0]?.id || "");
+
+  useEffect(() => {
+    const handleSync = (event: Event) => {
+      const detail = (event as CustomEvent<{ source?: string }>).detail;
+      if (detail?.source !== "cloud") return;
+      const next = loadLS<YouTubeBundle[]>(LS_YOUTUBE_BUNDLES, DEFAULT_YOUTUBE_BUNDLES);
+      setBundles(next);
+      setTargetBundleId((prev) =>
+        next.some((bundle) => bundle.id === prev) ? prev : next[0]?.id || ""
+      );
+    };
+    window.addEventListener(YOUTUBE_BUNDLES_CHANGED_EVENT, handleSync);
+    return () => window.removeEventListener(YOUTUBE_BUNDLES_CHANGED_EVENT, handleSync);
+  }, []);
 
   const persistBundles = (next: YouTubeBundle[]) => {
     setBundles(next);

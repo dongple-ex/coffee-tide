@@ -28,7 +28,12 @@ export const LS_COMMUTE_TIMETABLES = "ct_commute_timetables";
 export const LS_CANVAS_ENABLED = "ct_exp_canvas_enabled";
 export const LS_SETTINGS_META = "ct_settings_meta";
 export const LS_SETTINGS_SYNCED = "ct_settings_synced";
+export const LS_THREADS_CHANNELS = "ct_threads_channels";
+export const LS_SCRATCHPAD_CONTENT = "ct_scratchpad_content";
+export const LS_SCRATCHPAD_BACKUP = "ct_scratchpad_backup";
 export const YOUTUBE_BUNDLES_CHANGED_EVENT = "ct:youtube-bundles-changed";
+export const THREADS_CHANNELS_CHANGED_EVENT = "ct:threads-channels-changed";
+export const SCRATCHPAD_CHANGED_EVENT = "ct:scratchpad-changed";
 
 import type { CommuteTimetable } from "./types/commute";
 

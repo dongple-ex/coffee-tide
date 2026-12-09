@@ -2,19 +2,19 @@
 
 import React, { useState, useEffect, useCallback, useTransition } from "react";
 import { ThreadsApiResponse, ThreadsChannel } from "@/lib/types/threads";
+import { LS_THREADS_CHANNELS, THREADS_CHANNELS_CHANGED_EVENT } from "@/lib/localStore";
 import styles from "./ThreadsBundleWidget.module.css";
 
-const STORAGE_KEY = "ct_threads_channels";
 const DEFAULT_CHANNELS = ["zuck", "openai"];
 
 export function ThreadsBundleWidget() {
   const [channels, setChannels] = useState<string[]>(() => {
     if (typeof window === "undefined") return DEFAULT_CHANNELS;
     try {
-      const saved = localStorage.getItem(STORAGE_KEY);
+      const saved = localStorage.getItem(LS_THREADS_CHANNELS);
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed)) return parsed;
       }
     } catch {
       // fallback
@@ -30,15 +30,46 @@ export function ThreadsBundleWidget() {
   const [newChannelInput, setNewChannelInput] = useState<string>("");
   const [, startTransition] = useTransition();
 
-  // 채널 목록이 변경되면 localStorage에 영구 보관
+  // 채널 목록이 변경되면 localStorage에 영구 보관 및 클라우드 동기화 브리지 알림
   const saveChannels = (updated: string[]) => {
     setChannels(updated);
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
+      localStorage.setItem(LS_THREADS_CHANNELS, JSON.stringify(updated));
+      window.dispatchEvent(
+        new CustomEvent(THREADS_CHANNELS_CHANGED_EVENT, { detail: { source: "local" } })
+      );
     } catch {
       // ignore
     }
   };
+
+  useEffect(() => {
+    const applyFromStorage = () => {
+      try {
+        const saved = localStorage.getItem(LS_THREADS_CHANNELS);
+        if (saved === null) return;
+        const parsed = JSON.parse(saved);
+        if (!Array.isArray(parsed)) return;
+        setChannels(parsed);
+        setActiveUsername((prev) => (parsed.includes(prev) ? prev : parsed[0] || ""));
+      } catch {
+        // ignore
+      }
+    };
+    const handleCloudEvent = (event: Event) => {
+      const detail = (event as CustomEvent<{ source?: string }>).detail;
+      if (detail?.source === "cloud") applyFromStorage();
+    };
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key === LS_THREADS_CHANNELS) applyFromStorage();
+    };
+    window.addEventListener(THREADS_CHANNELS_CHANGED_EVENT, handleCloudEvent);
+    window.addEventListener("storage", handleStorage);
+    return () => {
+      window.removeEventListener(THREADS_CHANNELS_CHANGED_EVENT, handleCloudEvent);
+      window.removeEventListener("storage", handleStorage);
+    };
+  }, []);
 
   // 피드 데이터 페치
   const fetchFeeds = useCallback(async (targets: string[]) => {

@@ -5,7 +5,7 @@ import {
   generateDailyReflectionReport,
   ReflectionReportTask,
 } from "@/lib/companion/reflectionReportGenerator";
-import { addAffectionExp } from "@/lib/ai/affectionManager";
+import { addAffectionExp, reportServerAffectionInteraction } from "@/lib/ai/affectionManager";
 import { createCompanionDomainEvent } from "@/lib/companion/eventLedger";
 import { saveLocalCompanionEvent } from "@/lib/companion/repositories/indexedDb";
 import styles from "./DailyReflectionReportModal.module.css";
@@ -93,8 +93,17 @@ export function DailyReflectionReportModal({
       // IndexedDB 원장 저장
       void saveLocalCompanionEvent(domainEvent);
 
-      // 호감도 및 UI 갱신 이벤트 발행
+      // 호감도 및 UI 갱신 이벤트 발행 + 서버 companion_profiles 반영
       addAffectionExp(personaId, "view_briefing");
+      void reportServerAffectionInteraction({
+        personaId,
+        interactionType: "daily_reflection_saved",
+        payload: {
+          completionRate: report.completionRate,
+          completedCount: report.completedCount,
+          pendingCount: report.pendingCount,
+        },
+      });
 
       onToast?.(
         `👑 정시 퇴근 리포트가 저장되고 일일 회고 완료 (+8 EXP)! 오늘 하루도 고생 많으셨습니다! 🎉`

@@ -14,6 +14,7 @@ import {
 
 export interface CompanionRepository {
   getProfile(personaId: string): Promise<CompanionProfile>;
+  listProfiles(): Promise<CompanionProfile[]>;
   applyEventAndProfile(
     event: CompanionEvent,
     profile: CompanionProfile,
@@ -111,6 +112,16 @@ export class SupabaseCompanionRepository implements CompanionRepository {
     if (!data) return createDefaultProfile(this.userId, personaId);
 
     return mapProfileRow(data as CompanionProfileRow);
+  }
+
+  async listProfiles(): Promise<CompanionProfile[]> {
+    const { data, error } = await this.readClient
+      .from("companion_profiles")
+      .select("*")
+      .eq("user_id", this.userId);
+
+    if (error) throwRepositoryError("listProfiles", error);
+    return (data || []).map((row) => mapProfileRow(row as CompanionProfileRow));
   }
 
   async applyEventAndProfile(

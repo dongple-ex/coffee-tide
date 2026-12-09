@@ -56,17 +56,28 @@ import {
   LS_COMPACT_MODE,
   LS_VIEW_WINDOW,
   LS_RULES,
+  LS_SCRATCHPAD_BACKUP,
+  LS_SCRATCHPAD_CONTENT,
   LS_SETTINGS_META,
   LS_SETTINGS_SYNCED,
   LS_SUB_TASKS,
   LS_THEME,
+  LS_THREADS_CHANNELS,
   LS_WORK_NOTES,
+  LS_YOUTUBE_BUNDLES,
   DEFAULT_COMMUTE_TIMETABLES,
+  SCRATCHPAD_CHANGED_EVENT,
+  THREADS_CHANNELS_CHANGED_EVENT,
+  YOUTUBE_BUNDLES_CHANGED_EVENT,
 } from "@/lib/localStore";
+import { DEFAULT_YOUTUBE_BUNDLES } from "@/lib/youtube/presets";
+import type { YouTubeBundle } from "@/lib/types/youtube";
 import {
   applySyncedCopilotConfig,
   buildSettingsEnvelopesFromSnapshot,
+  clampScratchpadContent,
   extractSettingsMetaFromEnvelopes,
+  normalizeThreadsChannels,
   refreshSettingsMeta,
   stripCopilotDeviceFields,
   type SettingsMetaMap,
@@ -107,6 +118,8 @@ import {
   addAffectionExp,
   calculateLevelInfo,
   getAffectionState,
+  reportServerAffectionInteraction,
+  syncAffectionProfilesFromServer,
 } from "@/lib/ai/affectionManager";
 import type { ConversationTurnMode } from "@/lib/ai/conversation";
 import {
@@ -1762,6 +1775,68 @@ export default function Home() {
 
   // 하이드레이션 응답 적용 시점에 최신 로컬 상태를 읽기 위한 스냅숏 — 이펙트를 상태에
   // 의존시키지 않으므로, 하이드레이션 진행 중 상태가 바뀌어도 요청이 재발사되지 않는다.
+  const [stage2Revision, setStage2Revision] = useState(0);
+  const pendingCompletedAffectionRef = useRef<Map<string, string>>(new Map());
+
+  useEffect(() => {
+    const onTaskCompletedSynced = (event: Event) => {
+      const receipts = (
+        event as CustomEvent<{ receipts?: Array<{ itemId: string; mutationId: string }> }>
+      ).detail?.receipts;
+      if (!Array.isArray(receipts)) return;
+      for (const { itemId, mutationId } of receipts) {
+        const personaId = pendingCompletedAffectionRef.current.get(itemId);
+        if (!personaId) continue;
+        pendingCompletedAffectionRef.current.delete(itemId);
+        void reportServerAffectionInteraction({
+          personaId,
+          interactionType: "task_completed",
+          sourceItemId: itemId,
+          receiptId: mutationId,
+        });
+      }
+    };
+    window.addEventListener("coffeetide:task-completed-synced", onTaskCompletedSynced);
+    return () =>
+      window.removeEventListener("coffeetide:task-completed-synced", onTaskCompletedSynced);
+  }, []);
+
+  useEffect(() => {
+    const onLocalStage2Change = (event: Event) => {
+      const detail = (event as CustomEvent<{ source?: string }>).detail;
+      if (detail?.source === "cloud") return;
+      setStage2Revision((prev) => prev + 1);
+    };
+    window.addEventListener(YOUTUBE_BUNDLES_CHANGED_EVENT, onLocalStage2Change);
+    window.addEventListener(THREADS_CHANNELS_CHANGED_EVENT, onLocalStage2Change);
+    window.addEventListener(SCRATCHPAD_CHANGED_EVENT, onLocalStage2Change);
+    return () => {
+      window.removeEventListener(YOUTUBE_BUNDLES_CHANGED_EVENT, onLocalStage2Change);
+      window.removeEventListener(THREADS_CHANNELS_CHANGED_EVENT, onLocalStage2Change);
+      window.removeEventListener(SCRATCHPAD_CHANGED_EVENT, onLocalStage2Change);
+    };
+  }, []);
+
+  const readStage2LocalValues = useCallback(() => {
+    const youtubeBundles = loadLS<YouTubeBundle[]>(LS_YOUTUBE_BUNDLES, DEFAULT_YOUTUBE_BUNDLES);
+    const savedThreads = loadLS<string[] | null>(LS_THREADS_CHANNELS, null);
+    const threadsChannels =
+      savedThreads !== null ? normalizeThreadsChannels(savedThreads) : ["zuck", "openai"];
+    let rawScratchpad = "";
+    if (typeof window !== "undefined") {
+      try {
+        rawScratchpad = localStorage.getItem(LS_SCRATCHPAD_CONTENT) || "";
+      } catch {
+        rawScratchpad = "";
+      }
+    }
+    return {
+      youtubeBundles,
+      threadsChannels,
+      scratchpadContent: clampScratchpadContent(rawScratchpad),
+    };
+  }, []);
+
   const buildCurrentSettingsSnapshot = useCallback(
     (params: {
       copilotConfig: CopilotUserConfig;
@@ -1771,16 +1846,25 @@ export default function Home() {
       briefTime: string;
       customWidgets: CustomWidgetConfig[];
       rules: AutomationRule[];
-    }): SyncedSettingsSnapshot => ({
-      copilot: stripCopilotDeviceFields(params.copilotConfig),
-      followupHours: params.followupHours,
-      viewWindow: params.viewWindow,
-      commuteConfig: params.commuteConfig,
-      briefTime: params.briefTime,
-      widgets: params.customWidgets,
-      rules: params.rules,
-    }),
-    []
+      youtubeBundles?: YouTubeBundle[];
+      threadsChannels?: string[];
+      scratchpadContent?: string;
+    }): SyncedSettingsSnapshot => {
+      const stage2 = readStage2LocalValues();
+      return {
+        copilot: stripCopilotDeviceFields(params.copilotConfig),
+        followupHours: params.followupHours,
+        viewWindow: params.viewWindow,
+        commuteConfig: params.commuteConfig,
+        briefTime: params.briefTime,
+        youtubeBundles: params.youtubeBundles ?? stage2.youtubeBundles,
+        threadsChannels: params.threadsChannels ?? stage2.threadsChannels,
+        scratchpadContent: params.scratchpadContent ?? stage2.scratchpadContent,
+        widgets: params.customWidgets,
+        rules: params.rules,
+      };
+    },
+    [readStage2LocalValues]
   );
 
   const buildLocalSettingsPayload = useCallback(
@@ -1801,7 +1885,12 @@ export default function Home() {
         prevSynced,
         currentSettingsSnapshot
       );
-      if (changedKeys.length > 0 || !prevSynced) {
+      const missingStage2InPrev =
+        prevSynced !== null &&
+        (!("youtubeBundles" in prevSynced) ||
+          !("threadsChannels" in prevSynced) ||
+          !("scratchpadContent" in prevSynced));
+      if (changedKeys.length > 0 || !prevSynced || missingStage2InPrev) {
         saveLS(LS_SETTINGS_META, nextMeta);
         saveLS(LS_SETTINGS_SYNCED, currentSettingsSnapshot);
       }
@@ -1822,6 +1911,7 @@ export default function Home() {
     viewWindow,
     commuteConfig,
     briefTime,
+    stage2Revision,
   });
   useEffect(() => {
     cloudLocalStateRef.current = {
@@ -1836,6 +1926,7 @@ export default function Home() {
       viewWindow,
       commuteConfig,
       briefTime,
+      stage2Revision,
     };
   }, [
     manualItems,
@@ -1849,6 +1940,7 @@ export default function Home() {
     viewWindow,
     commuteConfig,
     briefTime,
+    stage2Revision,
   ]);
 
   const applyCloudState = useCallback(
@@ -1864,6 +1956,7 @@ export default function Home() {
       baseSubTasks: Record<string, SubTask[]>
     ) => {
       const snapshot = cloudLocalStateRef.current;
+      const localStage2 = readStage2LocalValues();
       const nextCopilotConfig = applySyncedCopilotConfig(
         snapshot.copilotConfig,
         cloudState.settings?.copilot?.value
@@ -1882,6 +1975,16 @@ export default function Home() {
         typeof cloudState.settings?.briefTime?.value === "string"
           ? cloudState.settings.briefTime.value
           : snapshot.briefTime;
+      const nextYoutubeBundles = Array.isArray(cloudState.settings?.youtubeBundles?.value)
+        ? cloudState.settings.youtubeBundles.value
+        : localStage2.youtubeBundles;
+      const nextThreadsChannels = Array.isArray(cloudState.settings?.threadsChannels?.value)
+        ? normalizeThreadsChannels(cloudState.settings.threadsChannels.value)
+        : localStage2.threadsChannels;
+      const nextScratchpadContent =
+        typeof cloudState.settings?.scratchpadContent?.value === "string"
+          ? clampScratchpadContent(cloudState.settings.scratchpadContent.value)
+          : localStage2.scratchpadContent;
 
       const nextSyncedSnapshot = buildCurrentSettingsSnapshot({
         copilotConfig: nextCopilotConfig,
@@ -1889,6 +1992,9 @@ export default function Home() {
         viewWindow: nextViewWindow,
         commuteConfig: nextCommuteConfig,
         briefTime: nextBriefTime,
+        youtubeBundles: nextYoutubeBundles,
+        threadsChannels: nextThreadsChannels,
+        scratchpadContent: nextScratchpadContent,
         customWidgets: cloudState.widgets,
         rules: cloudState.rules,
       });
@@ -1907,6 +2013,31 @@ export default function Home() {
       setCommuteConfig(nextCommuteConfig);
       if (nextBriefTime !== snapshot.briefTime) {
         void saveBriefTime(nextBriefTime, { silent: true });
+      }
+      if (JSON.stringify(nextYoutubeBundles) !== JSON.stringify(localStage2.youtubeBundles)) {
+        saveLS(LS_YOUTUBE_BUNDLES, nextYoutubeBundles);
+        window.dispatchEvent(
+          new CustomEvent(YOUTUBE_BUNDLES_CHANGED_EVENT, { detail: { source: "cloud" } })
+        );
+      }
+      if (JSON.stringify(nextThreadsChannels) !== JSON.stringify(localStage2.threadsChannels)) {
+        saveLS(LS_THREADS_CHANNELS, nextThreadsChannels);
+        window.dispatchEvent(
+          new CustomEvent(THREADS_CHANNELS_CHANGED_EVENT, { detail: { source: "cloud" } })
+        );
+      }
+      if (nextScratchpadContent !== localStage2.scratchpadContent) {
+        try {
+          if (localStage2.scratchpadContent.trim().length > 0) {
+            localStorage.setItem(LS_SCRATCHPAD_BACKUP, localStage2.scratchpadContent);
+          }
+          localStorage.setItem(LS_SCRATCHPAD_CONTENT, nextScratchpadContent);
+          window.dispatchEvent(
+            new CustomEvent(SCRATCHPAD_CHANGED_EVENT, { detail: { source: "cloud" } })
+          );
+        } catch {
+          // ignore
+        }
       }
       const restoredWorkNotes = { ...baseWorkNotes };
       const restoredSubTasks = { ...baseSubTasks };
@@ -1927,7 +2058,14 @@ export default function Home() {
       saveLS(LS_WORK_NOTES, restoredWorkNotes);
       saveLS(LS_SUB_TASKS, restoredSubTasks);
     },
-    [buildCurrentSettingsSnapshot, manualStorageKey, saveBriefTime, setCustomWidgets, setManualItems]
+    [
+      buildCurrentSettingsSnapshot,
+      manualStorageKey,
+      readStage2LocalValues,
+      saveBriefTime,
+      setCustomWidgets,
+      setManualItems,
+    ]
   );
 
   const pullAndApplyCloudData = useCallback(async () => {
@@ -1948,6 +2086,7 @@ export default function Home() {
     if (cloudState) {
       applyCloudState(cloudState, snapshot.workNotes, snapshot.subTasksMap);
     }
+    void syncAffectionProfilesFromServer();
     return cloudState;
   }, [applyCloudState, buildLocalSettingsPayload, fetchUserData]);
 
@@ -1995,7 +2134,8 @@ export default function Home() {
           latest.followupHours !== snapshot.followupHours ||
           latest.viewWindow !== snapshot.viewWindow ||
           latest.commuteConfig !== snapshot.commuteConfig ||
-          latest.briefTime !== snapshot.briefTime;
+          latest.briefTime !== snapshot.briefTime ||
+          latest.stage2Revision !== snapshot.stage2Revision;
         if (changedDuringFlight) {
           attempt();
           return;
@@ -2012,6 +2152,7 @@ export default function Home() {
           });
         }
         cloudHydratedScopeRef.current = targetScope;
+        void syncAffectionProfilesFromServer();
       });
     };
 
@@ -2063,6 +2204,7 @@ export default function Home() {
     viewWindow,
     commuteConfig,
     briefTime,
+    stage2Revision,
     buildLocalSettingsPayload,
     syncUserData,
   ]);
@@ -2496,7 +2638,9 @@ export default function Home() {
     setLocalStatusHook(id, status, [...serverMails, ...browserItems]);
     if (status === "completed") {
       signalTodoCompletion();
-      addAffectionExp(copilotConfig.presetId || "karina", "complete_task");
+      const activePersonaId = copilotConfig.presetId || "karina";
+      pendingCompletedAffectionRef.current.set(id, activePersonaId);
+      addAffectionExp(activePersonaId, "complete_task");
     }
   }
 

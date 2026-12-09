@@ -3,9 +3,13 @@ import type { CustomWidgetConfig } from "@/app/components/CustomNewsWidget";
 import type { AutomationRule } from "../automation/rules";
 import type { CopilotUserConfig } from "../ai/harness";
 import {
+  MAX_SCRATCHPAD_SYNC_LENGTH,
   applySyncedCopilotConfig,
+  clampScratchpadContent,
   mergeSettingsEnvelopes,
   mergeUserCloudSettings,
+  normalizeThreadsChannels,
+  parseDbSettingsEnvelopes,
   refreshSettingsMeta,
   shouldReplaceCollection,
   stripCopilotDeviceFields,
@@ -200,5 +204,112 @@ describe("settingsMerge", () => {
     ).toBe(true);
     expect(shouldReplaceCollection(undefined, undefined)).toBe(false);
     expect(shouldReplaceCollection(undefined, "2026-11-11T12:00:00.000Z")).toBe(true);
+  });
+
+  it("syncs stage 2 youtubeBundles, threadsChannels, and scratchpadContent by latest updatedAt", () => {
+    const cloud: UserSettingsEnvelopeMap = {
+      youtubeBundles: {
+        value: [
+          {
+            id: "b-keep",
+            name: "유지 번들",
+            icon: "📺",
+            category: "custom",
+            enabled: true,
+            channels: [],
+            updatedAt: "2026-12-09T10:00:00.000Z",
+          },
+        ],
+        updatedAt: "2026-12-09T10:00:00.000Z",
+      },
+      threadsChannels: {
+        value: ["openai", "anthropicai"],
+        updatedAt: "2026-12-09T10:00:00.000Z",
+      },
+      scratchpadContent: {
+        value: "PC에서 작성한 최신 메모",
+        updatedAt: "2026-12-09T11:00:00.000Z",
+      },
+    };
+    const local: UserSettingsEnvelopeMap = {
+      youtubeBundles: {
+        value: [
+          {
+            id: "b-keep",
+            name: "유지 번들",
+            icon: "📺",
+            category: "custom",
+            enabled: true,
+            channels: [],
+            updatedAt: "2026-12-09T09:00:00.000Z",
+          },
+          {
+            id: "b-deleted",
+            name: "삭제된 번들",
+            icon: "🗑️",
+            category: "custom",
+            enabled: true,
+            channels: [],
+            updatedAt: "2026-12-09T09:00:00.000Z",
+          },
+        ],
+        updatedAt: "2026-12-09T09:00:00.000Z",
+      },
+      threadsChannels: {
+        value: ["zuck", "openai"],
+        updatedAt: "2026-12-09T09:00:00.000Z",
+      },
+      scratchpadContent: {
+        value: "모바일 구버전 메모",
+        updatedAt: "2026-12-09T10:30:00.000Z",
+      },
+    };
+
+    const merged = mergeSettingsEnvelopes(cloud, local);
+    expect(merged.youtubeBundles?.value.map((b) => b.id)).toEqual(["b-keep"]);
+    expect(merged.threadsChannels?.value).toEqual(["openai", "anthropicai"]);
+    expect(merged.scratchpadContent?.value).toBe("PC에서 작성한 최신 메모");
+  });
+
+  it("clamps oversized scratchpad content and normalizes threads channels", () => {
+    const oversized = "a".repeat(MAX_SCRATCHPAD_SYNC_LENGTH + 500);
+    expect(clampScratchpadContent(oversized).length).toBe(MAX_SCRATCHPAD_SYNC_LENGTH);
+    expect(normalizeThreadsChannels([" @OpenAI ", "openai", "Zuck", ""])).toEqual([
+      "openai",
+      "zuck",
+    ]);
+
+    const parsed = parseDbSettingsEnvelopes({
+      threadsChannels: { value: ["@OpenAI", "ZUCK"], updatedAt: "2026-12-09T10:00:00.000Z" },
+      scratchpadContent: { value: oversized, updatedAt: "2026-12-09T10:00:00.000Z" },
+    });
+    expect(parsed?.threadsChannels?.value).toEqual(["openai", "zuck"]);
+    expect(parsed?.scratchpadContent?.value.length).toBe(MAX_SCRATCHPAD_SYNC_LENGTH);
+  });
+
+  it("does not mark newly added stage 2 keys as locally modified when migrating from stage 1 snapshot", () => {
+    const legacyStage1Synced: SyncedSettingsSnapshot = {
+      copilot: { baristaName: "AI 바리스타", presetId: "barista", tone: "friendly" },
+      followupHours: 24,
+      viewWindow: "auto",
+      commuteConfig: {
+        enabled: false,
+        homeStation: "서울역",
+        workStation: "수원역",
+        transportType: "public",
+      },
+      briefTime: "08:30",
+      widgets: [],
+      rules: [],
+    };
+    const stage2Current: SyncedSettingsSnapshot = {
+      ...legacyStage1Synced,
+      youtubeBundles: [],
+      threadsChannels: ["zuck", "openai"],
+      scratchpadContent: "",
+    };
+
+    const next = refreshSettingsMeta({}, legacyStage1Synced, stage2Current, "2026-12-09T12:00:00.000Z");
+    expect(next.changedKeys).toEqual([]);
   });
 });

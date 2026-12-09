@@ -186,8 +186,13 @@ export function evaluateRelationshipProfile(params: {
   let isLevelUp = false;
   let transitionSceneKey: string | undefined;
 
-  // 레벨업 후보가 있을 때 의미 조건 검증
-  if (rawCalc.levelSpec.level > prevLevel) {
+  const isLegacyImportTransition =
+    params.events[0]?.eventType === "legacy_relationship_imported";
+
+  if (isLegacyImportTransition) {
+    finalLevel = Math.max(prevLevel, rawCalc.levelSpec.level);
+  } else if (rawCalc.levelSpec.level > prevLevel) {
+    // 레벨업 후보가 있을 때 의미 조건 검증
     const nextCandidateLevel = prevLevel + 1; // 1단계씩 전이
     const canTransition = checkTransitionSemanticConditions(
       prevLevel,

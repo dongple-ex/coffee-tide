@@ -2,6 +2,7 @@ import {
   RELATIONSHIP_LEVEL_SPECS,
   calculateRawLevelFromExp,
 } from "@/lib/companion/relationshipEngine";
+import type { CompanionProfile } from "@/lib/companion/contracts";
 import {
   createCompanionDomainEvent,
 } from "@/lib/companion/eventLedger";
@@ -210,4 +211,154 @@ export function addAffectionExp(
     isLevelUp,
     newLevelInfo: newLevelCalc.levelInfo,
   };
+}
+
+/** 서버 companion_profiles 정본을 로컬 캐시에 반영 (토스트 없는 silent 갱신 기본) */
+export function applyServerCompanionProfile(
+  profile: Pick<CompanionProfile, "personaId" | "bondExp" | "completedTasksCount" | "lastInteractionAt">,
+  options?: { silent?: boolean }
+): PersonaAffectionState {
+  const prev = getAffectionState(profile.personaId);
+  const next: PersonaAffectionState = {
+    presetId: profile.personaId,
+    exp: Math.max(0, Math.round(profile.bondExp)),
+    completedTasksCount: Math.max(0, Math.round(profile.completedTasksCount)),
+    totalInteractions: Math.max(prev.totalInteractions, Math.round(profile.completedTasksCount)),
+    lastUpdated: profile.lastInteractionAt || Date.now(),
+  };
+
+  saveAffectionState(next);
+
+  if (typeof window !== "undefined") {
+    const levelInfo = calculateLevelInfo(next.exp).levelInfo;
+    window.dispatchEvent(
+      new CustomEvent("coffeetide:affection-updated", {
+        detail: {
+          presetId: next.presetId,
+          prevExp: prev.exp,
+          newExp: next.exp,
+          gainedExp: Math.max(0, next.exp - prev.exp),
+          actionLabel: "",
+          isLevelUp: false,
+          levelInfo,
+          silent: options?.silent ?? true,
+        },
+      })
+    );
+  }
+
+  return next;
+}
+
+/** 현재 브라우저에 저장된 페르소나별 로컬 호감도 목록 조회 (1회 이관용) */
+export function listLocalAffectionStates(): PersonaAffectionState[] {
+  const result = new Map<string, PersonaAffectionState>();
+  for (const [key, value] of memoryStore.entries()) {
+    result.set(key, value);
+  }
+  if (typeof window !== "undefined") {
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (!key || !key.startsWith(STORAGE_KEY_PREFIX)) continue;
+        const presetId = key.slice(STORAGE_KEY_PREFIX.length);
+        if (!presetId) continue;
+        const raw = localStorage.getItem(key);
+        if (!raw) continue;
+        const parsed = JSON.parse(raw) as Partial<PersonaAffectionState>;
+        if (typeof parsed.exp === "number") {
+          result.set(presetId, {
+            presetId,
+            exp: parsed.exp,
+            completedTasksCount:
+              typeof parsed.completedTasksCount === "number" ? parsed.completedTasksCount : 0,
+            totalInteractions:
+              typeof parsed.totalInteractions === "number" ? parsed.totalInteractions : 0,
+            lastUpdated: typeof parsed.lastUpdated === "number" ? parsed.lastUpdated : Date.now(),
+          });
+        }
+      }
+    } catch {
+      // ignore storage read errors
+    }
+  }
+  return Array.from(result.values());
+}
+
+/** 로그인 사용자의 서버 companion_profiles 전체 동기화 + 미이관 로컬 호감도 1회 안전 이관 */
+export async function syncAffectionProfilesFromServer(): Promise<CompanionProfile[] | null> {
+  if (typeof window === "undefined" || !navigator.onLine) return null;
+
+  try {
+    const res = await fetch("/api/companion/profile?scope=all");
+    if (res.status === 401 || res.status === 403) return null;
+    if (!res.ok) return null;
+
+    const data = (await res.json()) as { profiles?: CompanionProfile[] };
+    const serverProfiles = Array.isArray(data.profiles) ? data.profiles : [];
+    const serverMap = new Map(serverProfiles.map((p) => [p.personaId, p]));
+
+    for (const profile of serverProfiles) {
+      applyServerCompanionProfile(profile, { silent: true });
+    }
+
+    // 기존 기기 로컬에만 쌓여 있던 호감도가 있고 서버 프로필이 비어 있으면 1회 이관
+    const localStates = listLocalAffectionStates();
+    for (const local of localStates) {
+      if (local.exp <= 0) continue;
+      const serverProfile = serverMap.get(local.presetId);
+      if (serverProfile && (serverProfile.bondExp > 0 || serverProfile.version > 1)) continue;
+
+      const importRes = await fetch("/api/companion/profile", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          personaId: local.presetId,
+          legacyExp: local.exp,
+          legacyCompletedTasksCount: local.completedTasksCount,
+        }),
+      }).catch(() => null);
+
+      if (importRes?.ok) {
+        const importData = (await importRes.json()) as { profile?: CompanionProfile };
+        if (importData.profile) {
+          serverMap.set(importData.profile.personaId, importData.profile);
+          applyServerCompanionProfile(importData.profile, { silent: true });
+        }
+      }
+    }
+
+    return Array.from(serverMap.values());
+  } catch {
+    return null;
+  }
+}
+
+/** 서버 권위 호감도 상호작용 보고 및 서버 정본으로 로컬 캐시 보정 */
+export async function reportServerAffectionInteraction(params: {
+  personaId: string;
+  interactionType: "task_completed" | "daily_reflection_saved" | "artifact_accepted";
+  sourceItemId?: string;
+  receiptId?: string;
+  artifactId?: string;
+  payload?: Record<string, unknown>;
+}): Promise<CompanionProfile | null> {
+  if (typeof window === "undefined" || !navigator.onLine) return null;
+
+  try {
+    const res = await fetch("/api/companion/interactions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(params),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { profile?: CompanionProfile };
+    if (data.profile) {
+      applyServerCompanionProfile(data.profile, { silent: true });
+      return data.profile;
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }

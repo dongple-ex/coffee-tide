@@ -2,7 +2,10 @@ import type { CustomWidgetConfig } from "@/app/components/CustomNewsWidget";
 import type { AutomationRule } from "../automation/rules";
 import type { CopilotUserConfig } from "../ai/harness";
 import type { CommuteConfig } from "../types/commute";
+import type { YouTubeBundle } from "../types/youtube";
 import type { ViewWindowSetting } from "../collectWindow";
+
+export const MAX_SCRATCHPAD_SYNC_LENGTH = 32768;
 
 export type SyncedCopilotConfig = Omit<CopilotUserConfig, "aiProvider">;
 
@@ -21,6 +24,9 @@ export interface UserSettingsEnvelopeMap {
   viewWindow?: SettingEnvelope<ViewWindowSetting>;
   commuteConfig?: SettingEnvelope<CommuteConfig>;
   briefTime?: SettingEnvelope<string>;
+  youtubeBundles?: SettingEnvelope<YouTubeBundle[]>;
+  threadsChannels?: SettingEnvelope<string[]>;
+  scratchpadContent?: SettingEnvelope<string>;
   widgets?: CollectionMetaEnvelope;
   rules?: CollectionMetaEnvelope;
 }
@@ -35,6 +41,9 @@ export interface SyncedSettingsSnapshot {
   viewWindow: ViewWindowSetting;
   commuteConfig: CommuteConfig;
   briefTime: string;
+  youtubeBundles?: YouTubeBundle[];
+  threadsChannels?: string[];
+  scratchpadContent?: string;
   widgets: CustomWidgetConfig[];
   rules: AutomationRule[];
 }
@@ -46,17 +55,48 @@ export interface CloudSettingsBundle {
   settings?: UserSettingsEnvelopeMap;
 }
 
-const VALUE_KEYS: Array<"copilot" | "followupHours" | "viewWindow" | "commuteConfig" | "briefTime"> = [
+const VALUE_KEYS: Array<
+  | "copilot"
+  | "followupHours"
+  | "viewWindow"
+  | "commuteConfig"
+  | "briefTime"
+  | "youtubeBundles"
+  | "threadsChannels"
+  | "scratchpadContent"
+> = [
   "copilot",
   "followupHours",
   "viewWindow",
   "commuteConfig",
   "briefTime",
+  "youtubeBundles",
+  "threadsChannels",
+  "scratchpadContent",
 ];
 
 const COLLECTION_KEYS: Array<"widgets" | "rules"> = ["widgets", "rules"];
 
 const ALL_KEYS: SettingsKey[] = [...VALUE_KEYS, ...COLLECTION_KEYS];
+
+export function clampScratchpadContent(content: string): string {
+  if (content.length <= MAX_SCRATCHPAD_SYNC_LENGTH) return content;
+  return content.slice(0, MAX_SCRATCHPAD_SYNC_LENGTH);
+}
+
+export function normalizeThreadsChannels(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const normalized = item.trim().replace(/^@/, "").toLowerCase();
+    if (!normalized || seen.has(normalized)) continue;
+    seen.add(normalized);
+    result.push(normalized);
+  }
+  return result;
+}
 
 function toTimestamp(iso?: string): number {
   if (!iso) return 0;
@@ -203,8 +243,10 @@ export function refreshSettingsMeta(
   }
 
   for (const key of ALL_KEYS) {
+    if (!(key in syncedSnapshot)) continue;
     const prevVal = syncedSnapshot[key];
     const currVal = currentSnapshot[key];
+    if (prevVal === undefined && currVal !== undefined) continue;
     if (JSON.stringify(prevVal) !== JSON.stringify(currVal)) {
       nextMeta[key] = nowIso;
       changedKeys.push(key);
@@ -234,6 +276,21 @@ export function buildSettingsEnvelopesFromSnapshot(
   }
   if (meta.briefTime) {
     envelopes.briefTime = { value: snapshot.briefTime, updatedAt: meta.briefTime };
+  }
+  if (meta.youtubeBundles && Array.isArray(snapshot.youtubeBundles)) {
+    envelopes.youtubeBundles = { value: snapshot.youtubeBundles, updatedAt: meta.youtubeBundles };
+  }
+  if (meta.threadsChannels && Array.isArray(snapshot.threadsChannels)) {
+    envelopes.threadsChannels = {
+      value: normalizeThreadsChannels(snapshot.threadsChannels),
+      updatedAt: meta.threadsChannels,
+    };
+  }
+  if (meta.scratchpadContent && typeof snapshot.scratchpadContent === "string") {
+    envelopes.scratchpadContent = {
+      value: clampScratchpadContent(snapshot.scratchpadContent),
+      updatedAt: meta.scratchpadContent,
+    };
   }
   if (meta.widgets) {
     envelopes.widgets = { updatedAt: meta.widgets };
@@ -277,8 +334,18 @@ export function parseDbSettingsEnvelopes(raw: unknown): UserSettingsEnvelopeMap 
       typeof (candidate as Record<string, unknown>).updatedAt === "string"
     ) {
       const entry = candidate as Record<string, unknown>;
+      let parsedValue: unknown = entry.value;
+      if (key === "youtubeBundles") {
+        if (!Array.isArray(entry.value)) continue;
+      } else if (key === "threadsChannels") {
+        if (!Array.isArray(entry.value)) continue;
+        parsedValue = normalizeThreadsChannels(entry.value);
+      } else if (key === "scratchpadContent") {
+        if (typeof entry.value !== "string") continue;
+        parsedValue = clampScratchpadContent(entry.value);
+      }
       (result as Record<string, unknown>)[key] = {
-        value: entry.value,
+        value: parsedValue,
         updatedAt: String(entry.updatedAt),
       };
     }

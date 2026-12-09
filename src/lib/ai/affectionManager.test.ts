@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach } from "vitest";
 import {
   calculateLevelInfo,
   addAffectionExp,
+  applyServerCompanionProfile,
   getAffectionState,
   saveAffectionState,
 } from "./affectionManager";
@@ -57,5 +58,18 @@ describe("생산성 기반 호감도 관리자 (Affection Manager)", () => {
     const state = getAffectionState("karina");
     expect(state.exp).toBe(12);
     expect(state.completedTasksCount).toBe(1);
+  });
+
+  it("서버 companion_profiles 값을 로컬 캐시에 정본 반영한다", () => {
+    const synced = applyServerCompanionProfile({
+      personaId: "karina",
+      bondExp: 320,
+      completedTasksCount: 25,
+      lastInteractionAt: 1796800000000,
+    });
+    expect(synced.exp).toBe(320);
+    expect(synced.completedTasksCount).toBe(25);
+    expect(getAffectionState("karina").exp).toBe(320);
+    expect(calculateLevelInfo(getAffectionState("karina").exp).levelInfo.level).toBe(3);
   });
 });
