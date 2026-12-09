@@ -66,10 +66,10 @@ export function HeaderControls({
 
   return (
     <header className={styles.header}>
-      <div className={styles.headerRow}>
-        <div className={styles.headerGroupLeft}>
+      <div className={`${styles.headerRow} ${headerStyles.headerLayout}`}>
+        <div className={`${styles.headerGroupLeft} ${headerStyles.titleGroup}`}>
           {failedTitleSource === yearEndTitle.src ? (
-            <div className={styles.logo}>
+            <div className={`${styles.logo} ${headerStyles.titleFallback}`}>
               <IcedAmericano size={30} textMode="lid" /> coffee<span>Tide</span>
             </div>
           ) : (
@@ -86,10 +86,10 @@ export function HeaderControls({
           )}
         </div>
 
-        <div className={styles.headerActionsRight}>
+        <div className={`${styles.headerActionsRight} ${headerStyles.actionGroup}`}>
           {deferredPrompt && (
             <button
-              className={styles.logoutBtnSmall}
+              className={`${styles.logoutBtnSmall} ${headerStyles.installAction}`}
               style={{ backgroundColor: "var(--accent)", color: "#fff", borderColor: "transparent" }}
               onClick={handleInstallClick}
               title="독립된 창과 백그라운드 푸시 알림을 지원하는 크롬 앱(PWA) 설치"
@@ -99,36 +99,41 @@ export function HeaderControls({
           )}
           {canvasEnabled && onToggleCanvas && (
             <button
-              className={`${styles.connMenuBtn} ${isCanvasOpen ? styles.settingsTabBtnActive : ""}`}
+              className={`${styles.connMenuBtn} ${headerStyles.iconButton} ${isCanvasOpen ? styles.settingsTabBtnActive : ""}`}
               onClick={onToggleCanvas}
               title="AI 캔버스 작업 공간 열기/닫기"
               aria-label="AI 캔버스 열기/닫기"
+              aria-pressed={isCanvasOpen ?? false}
             >
-              <UiIcon name="assistant" size={14} />
-              캔버스
+              <UiIcon name="assistant" />
             </button>
           )}
           {onOpenArchive && (
             <button
-              className={styles.connMenuBtn}
+              className={`${styles.connMenuBtn} ${headerStyles.iconButton}`}
               onClick={onOpenArchive}
               title="완료 문서 아카이브 검색"
               aria-label="완료 문서 아카이브 열기"
             >
-              🗃 아카이브
+              <UiIcon name="inbox" />
             </button>
           )}
           <button
-            className={styles.connMenuBtn}
+            className={`${styles.connMenuBtn} ${headerStyles.iconButton}`}
             onClick={onToggleConn}
             aria-expanded={showConn}
             aria-haspopup="dialog"
             aria-label="설정 열기/닫기"
-            title={hasUpdate ? "새로운 업데이트가 있습니다" : undefined}
+            aria-describedby={hasUpdate ? "header-update-status" : undefined}
+            title={hasUpdate ? "설정 열기/닫기 · 새 버전 업데이트 있음" : "설정 열기/닫기"}
           >
-            <UiIcon name="settings" size={14} />
-            설정
-            {hasUpdate && <span className={styles.headerUpdateDot} aria-label="새 버전 업데이트 있음" />}
+            <UiIcon name="settings" />
+            {hasUpdate && (
+              <>
+                <span className={`${styles.headerUpdateDot} ${headerStyles.updateDot}`} aria-hidden="true" />
+                <span id="header-update-status" hidden>새 버전 업데이트 있음</span>
+              </>
+            )}
           </button>
           <button className={styles.logoutBtnSmall} onClick={onLogoutHandoff}>
             퇴근하기

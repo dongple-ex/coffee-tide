@@ -31,6 +31,7 @@ export interface BaristaIdleCompanionProps {
     options?: { mode: "talk" | "work"; source: "desktop" },
   ) => Promise<string | undefined> | void;
   enabled?: boolean;
+  showLauncher?: boolean;
   desktopPipEnabled?: boolean;
   storyScope?: string;
   storyTaskTitles?: readonly string[];
@@ -45,6 +46,7 @@ export function BaristaIdleCompanion({
   onOpenCopilot,
   onSendMessage,
   enabled = true,
+  showLauncher = false,
   desktopPipEnabled = true,
   storyScope = "guest",
   storyTaskTitles,
@@ -149,25 +151,6 @@ export function BaristaIdleCompanion({
       clearInterval(checkInterval);
     };
   }, [enabled, idleThresholdMs, isVisible, pickNextTalk, storyOnly]);
-
-  // 환영 카드 등 바리스타를 클릭하면 유휴 시간을 기다리지 않고 곧바로 등장
-  useEffect(() => {
-    if (!enabled) return;
-
-    const handleSummon = () => {
-      if (!storyOnly) {
-        pickNextTalk();
-      }
-      setIsVisible(true);
-      setIsCardOpen(true);
-      setIsPanelMinimized(false);
-      isDismissedRecentlyRef.current = false;
-      lastActivityRef.current = Date.now();
-    };
-
-    window.addEventListener("coffeetide:summon-barista", handleSummon);
-    return () => window.removeEventListener("coffeetide:summon-barista", handleSummon);
-  }, [enabled, pickNextTalk, storyOnly]);
 
   useEffect(() => {
     if (!enabled || !isCardOpen || isPanelMinimized) {
@@ -326,7 +309,7 @@ export function BaristaIdleCompanion({
 
   return (
     <>
-      {(isVisible || story) && <>
+      {(isVisible || story || showLauncher) && <>
       {/* 탭바 우측 상단에 위치할 미니 마스코트 아바타 */}
       <div 
         ref={mascotRef}
@@ -337,6 +320,9 @@ export function BaristaIdleCompanion({
           className={styles.baristaIdleMascotCharacter} 
           onClick={(e) => {
             e.stopPropagation();
+            if (!isVisible && !storyOnly) {
+              pickNextTalk();
+            }
             setIsVisible(true);
             setIsCardOpen((prev) => {
               if (!prev) setIsPanelMinimized(false);

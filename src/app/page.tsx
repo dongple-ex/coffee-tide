@@ -3477,6 +3477,7 @@ export default function Home() {
             )}
             <BaristaIdleCompanion
               key={userScope ?? "guest"}
+              showLauncher={activeCompactTab === "copilot"}
               storyScope={userScope ?? "guest"}
               storyTaskTitles={storyTaskTitles}
               storyCompletedTaskTitles={storyCompletedTaskTitles}
@@ -4106,8 +4107,6 @@ export default function Home() {
               onToggleCollapsed={setWelcomeCardCollapsed}
               taskCount={workflowItems.filter((i) => i.status !== "completed" && i.status !== "dismissed").length}
               urgentCount={workflowItems.filter((i) => i.category === "urgent" && i.status !== "completed" && i.status !== "dismissed").length}
-              personaName={copilotConfig.baristaName || "AI 바리스타"}
-              presetId={copilotConfig.presetId}
             />
             <CopilotConversation
               bodyRef={copilotBodyRef}
