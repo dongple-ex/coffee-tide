@@ -4,9 +4,11 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { summarizeSiteContent } from "@/lib/ai/gemini";
+import { rateLimitScopeKey, requireValidSession } from "@/lib/auth/apiGuard";
 import { collectSiteContent, normalizeUrl } from "@/lib/news/collect";
 import { buildLocalBriefing, summarizeLocally, summarizeVideo } from "@/lib/news/summarize";
 import type { CustomNewsItem, CustomNewsResponse } from "@/lib/news/types";
+import { isApiRateLimited } from "@/lib/youtube/rateLimit";
 
 const CACHE_TTL_MS = 10 * 60 * 1000;
 const CACHE_VERSION = "v3";
@@ -15,6 +17,21 @@ const MAX_CACHE_ENTRIES = 40;
 const cacheMap = new Map<string, { payload: CustomNewsResponse; time: number }>();
 
 export async function POST(req: NextRequest) {
+  const auth = await requireValidSession();
+  if (!auth.ok) return auth.response;
+  if (isApiRateLimited(rateLimitScopeKey(req, auth.identity), "news-custom", 15)) {
+    return NextResponse.json<CustomNewsResponse>(
+      {
+        success: false,
+        siteName: "",
+        url: "",
+        articles: [],
+        reason: "요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.",
+      },
+      { status: 429, headers: { "Retry-After": "60" } }
+    );
+  }
+
   let rawUrl = "";
   try {
     const body = (await req.json()) as { url?: string; siteName?: string; refresh?: boolean };
@@ -36,7 +53,7 @@ export async function POST(req: NextRequest) {
     }
 
     const targetUrl = normalizeUrl(rawUrl);
-    const cacheKey = `${CACHE_VERSION}|${targetUrl}`;
+    const cacheKey = `${CACHE_VERSION}|${auth.isSignedIn ? "ai" : "local"}|${targetUrl}`;
 
     if (!body.refresh) {
       const cached = cacheMap.get(cacheKey);
@@ -80,14 +97,16 @@ export async function POST(req: NextRequest) {
       };
     });
 
-    // ② AI 요약으로 덮어쓰기 (성공한 항목만)
-    const ai = await summarizeSiteContent(
-      collected.siteName,
-      collected.items
-        .map((item, idx) => ({ id: `custom-${idx}`, title: item.title, text: item.text }))
-        .filter((item) => item.text.length >= 80),
-      collected.isVideo ? "video" : "article"
-    );
+    // ② AI 요약으로 덮어쓰기 (로그인 사용자에게만 유료 AI 호출 허용)
+    const ai = auth.isSignedIn
+      ? await summarizeSiteContent(
+          collected.siteName,
+          collected.items
+            .map((item, idx) => ({ id: `custom-${idx}`, title: item.title, text: item.text }))
+            .filter((item) => item.text.length >= 80),
+          collected.isVideo ? "video" : "article"
+        )
+      : { byId: {} as Record<string, { summary: string; points: string[] }>, briefing: null, aiUsed: false };
 
     const merged = baseArticles.map((article) => {
       const aiResult = ai.byId[article.id];

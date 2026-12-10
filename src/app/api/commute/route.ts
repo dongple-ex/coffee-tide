@@ -8,14 +8,24 @@
 
 import { NextResponse } from "next/server";
 import { fetchBusArrivals } from "@/lib/adapters/commute";
+import { rateLimitScopeKey, requireValidSession } from "@/lib/auth/apiGuard";
 import { CommuteArrival, CommuteInfo } from "@/lib/types/commute";
 import { getDataGoKrServiceKey } from "@/lib/env";
 import { createTtlCache } from "@/lib/cache/memoryCache";
+import { isApiRateLimited } from "@/lib/youtube/rateLimit";
 
 // 실시간 도착정보는 금방 낡지만, 30초 폴링 × 일 1,000건 기본 쿼터라 캐시가 필수다.
 const arrivalCache = createTtlCache<CommuteArrival[]>(45 * 1000, 100);
 
 export async function GET(request: Request) {
+  const auth = await requireValidSession();
+  if (!auth.ok) return auth.response;
+  if (isApiRateLimited(rateLimitScopeKey(request, auth.identity), "commute", 30)) {
+    return NextResponse.json(
+      { success: false, error: "요청이 너무 많습니다. 잠시 후 다시 시도해 주세요." },
+      { status: 429, headers: { "Retry-After": "60" } }
+    );
+  }
   const { searchParams } = new URL(request.url);
   const homeStation = searchParams.get("home") || "집";
   const workStation = searchParams.get("work") || "회사";

@@ -47,4 +47,21 @@ describe("exec-app target classification & env expansion (K13)", () => {
     const script = classifyTarget("C:\\Tools\\run.bat");
     expect(script.kind).toBe("invalid");
   });
+
+  it("does not expand secret environment variables", () => {
+    process.env.GEMINI_API_KEY = "super-secret-api-key";
+    process.env.SESSION_ENCRYPTION_SECRET = "super-secret-session";
+    const input =
+      process.platform === "win32"
+        ? "https://example.com/?k=%GEMINI_API_KEY%&s=%SESSION_ENCRYPTION_SECRET%"
+        : "https://example.com/?k=$GEMINI_API_KEY&s=$SESSION_ENCRYPTION_SECRET";
+    const expanded = expandEnvVars(input);
+    expect(expanded).not.toContain("super-secret-api-key");
+    expect(expanded).not.toContain("super-secret-session");
+  });
+
+  it("rejects Windows UNC network paths", () => {
+    const unc = classifyTarget("\\\\evil-host\\share\\payload.exe");
+    expect(unc.kind).toBe("invalid");
+  });
 });

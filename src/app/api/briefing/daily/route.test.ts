@@ -41,6 +41,15 @@ describe("daily briefing cron authorization", () => {
 
     expect(response.status).toBe(401);
     expect(sendDueBriefingsMock).not.toHaveBeenCalled();
+
+    const sameLengthWrong = await POST(
+      new NextRequest("http://localhost/api/briefing/daily", {
+        method: "POST",
+        headers: { authorization: "Bearer expected-secreX" },
+      })
+    );
+    expect(sameLengthWrong.status).toBe(401);
+    expect(sendDueBriefingsMock).not.toHaveBeenCalled();
   });
 
   it("runs the sender only with the configured bearer token", async () => {

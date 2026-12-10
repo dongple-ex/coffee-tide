@@ -4,7 +4,21 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createServerClient, type CookieOptions } from "@supabase/ssr";
 import { SESSION_COOKIE, SESSION_EXPIRY_COOKIE } from "@/lib/auth/cookieNames";
+import { decryptSession } from "@/lib/auth/session";
 import { getSupabasePublicConfig } from "@/lib/supabase/config";
+
+const MAX_SESSION_CHUNKS = 5;
+
+function hasValidCookieSession(request: NextRequest): boolean {
+  let raw = request.cookies.get(SESSION_COOKIE)?.value;
+  if (!raw) return false;
+  for (let i = 1; i < MAX_SESSION_CHUNKS; i += 1) {
+    const part = request.cookies.get(`${SESSION_COOKIE}.${i}`)?.value;
+    if (!part) break;
+    raw += part;
+  }
+  return Boolean(decryptSession(raw));
+}
 
 const PUBLIC_PATHS = [
   "/",
@@ -28,11 +42,18 @@ const PUBLIC_PATHS = [
   "/api/telegram/webhook",
 ];
 
+// Independently authenticated server-to-server webhooks that must bypass Supabase session initialization.
+const STATELESS_WEBHOOK_PATHS = [
+  "/api/integrations/trading/notifications",
+];
+
 export default async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
   let response = NextResponse.next({ request });
-  if (pathname === "/api/integrations/trading/notifications") { return response; }
+  if (STATELESS_WEBHOOK_PATHS.includes(pathname)) {
+    return response;
+  }
   let hasSupabaseUser = false;
   const config = getSupabasePublicConfig();
   if (config) {
@@ -65,11 +86,11 @@ export default async function proxy(request: NextRequest) {
     return response;
   }
 
-  const session = request.cookies.get(SESSION_COOKIE)?.value;
+  const validSession = hasValidCookieSession(request);
   const expiry = request.cookies.get(SESSION_EXPIRY_COOKIE)?.value;
   const expired = expiry ? Number(expiry) < Date.now() : false;
 
-  if ((!session || expired) && !hasSupabaseUser) {
+  if ((!validSession || expired) && !hasSupabaseUser) {
     if (pathname.startsWith("/api/")) {
       return NextResponse.json({ error: "unauthorized" }, { status: 401 });
     }

@@ -3,15 +3,26 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { isDirectory } from "../adapters/fsScan";
-import { readSession, unauthorized, writeSession } from "./cookies";
+import {
+  isLocalDesktopOnlyDisabled,
+  localOnlyDisabledResponse,
+  requireSignedInUser,
+} from "./apiGuard";
+import { readSession, writeSession } from "./cookies";
 import { SessionData } from "./session";
 
 type PathField = "obsidianVaultPath" | "llmArtifactsPath";
 
 export function makePathConnectionHandler(field: PathField) {
   return async function POST(request: NextRequest) {
-    const session = await readSession();
-    if (!session) return unauthorized();
+    const auth = await requireSignedInUser();
+    if (!auth.ok) return auth.response;
+    if (isLocalDesktopOnlyDisabled()) return localOnlyDisabledResponse();
+
+    const session: SessionData = (await readSession()) ?? {
+      userEmail: auth.user.email ?? auth.user.id,
+      createdAt: new Date().toISOString(),
+    };
 
     const body = (await request.json().catch(() => ({}))) as {
       action?: "connect" | "disconnect";

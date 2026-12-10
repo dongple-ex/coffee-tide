@@ -123,4 +123,46 @@ describe("news URL SSRF protection", () => {
       looksLikeArticleLink("https://chromewebstore.google.com/detail/example", origin)
     ).toBe(false);
   });
+
+  it("rejects responses whose content-length exceeds the 2MB limit", async () => {
+    lookupMock.mockResolvedValue([{ address: "93.184.216.34", family: 4 }]);
+    const fetchMock = vi.fn().mockResolvedValueOnce(
+      new Response("short", {
+        status: 200,
+        headers: {
+          "content-type": "text/html",
+          "content-length": String(3 * 1024 * 1024),
+        },
+      })
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await fetchPage("https://example.com/huge-header");
+
+    expect(result.ok).toBe(false);
+    expect(result.text).toBe("");
+  });
+
+  it("rejects streamed responses exceeding 2MB even without content-length", async () => {
+    lookupMock.mockResolvedValue([{ address: "93.184.216.34", family: 4 }]);
+    const chunk = new Uint8Array(600 * 1024).fill(65);
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (let i = 0; i < 4; i += 1) controller.enqueue(chunk);
+        controller.close();
+      },
+    });
+    const fetchMock = vi.fn().mockResolvedValueOnce(
+      new Response(stream, {
+        status: 200,
+        headers: { "content-type": "text/html" },
+      })
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await fetchPage("https://example.com/huge-stream");
+
+    expect(result.ok).toBe(false);
+    expect(result.text).toBe("");
+  });
 });
