@@ -69,6 +69,8 @@ test('only validated provider, paths, model and request data can execute', async
   assert.throws(() => validateSettings({ model: 'model; rm x' }));
   assert.throws(() => validateSettings({ executablePath: 'C:\\a\n.exe' }));
   assert.throws(() => resolveExecutable('claude_cli', 'claude.cmd', { platform: 'win32' }));
+  assert.throws(() => resolveExecutable('claude_cli', 'C:\\Windows\\System32\\cmd.exe', { platform: 'win32' }));
+  assert.throws(() => resolveExecutable('codex_cli', 'C:\\Tools\\other.exe', { platform: 'win32' }));
   assert.throws(() => ai.configure('unknown', {}));
   await assert.rejects(ai.chat({ provider: 'claude_cli', requestId: id, prompt: 'x'.repeat(48001) }));
   await assert.rejects(ai.chat({ provider: 'claude_cli', requestId: 'bad', prompt: 'hi' }));

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
+import { rateLimitScopeKey, requireValidSession } from "@/lib/auth/apiGuard";
 import { DEFAULT_YOUTUBE_BUNDLES } from "@/lib/youtube/presets";
 import { fetchYouTubeChannelVideos } from "@/lib/youtube/server";
 import { normalizeYouTubeChannelUrl } from "@/lib/youtube/url";
@@ -54,14 +55,14 @@ function parseChannels(value: unknown): YouTubeChannelSource[] | undefined {
   });
 }
 
-function cacheKey(bundleId: string, bundleName: string, channels: YouTubeChannelSource[]): string {
+function cacheKey(bundleId: string, bundleName: string, channels: YouTubeChannelSource[], aiEnabled: boolean): string {
   const payload = channels.map((channel) => ({
     id: channel.id,
     name: channel.name,
     url: channel.customUrl || channel.rssUrl,
   }));
   return createHash("sha256")
-    .update(JSON.stringify({ bundleId, bundleName, channels: payload }))
+    .update(JSON.stringify({ bundleId, bundleName, aiEnabled, channels: payload }))
     .digest("hex");
 }
 
@@ -87,8 +88,11 @@ function localBriefing(bundleName: string, videos: YouTubeVideo[]) {
 }
 
 export async function POST(req: NextRequest) {
+  const auth = await requireValidSession();
+  if (!auth.ok) return auth.response;
+
   cleanExpiredState();
-  if (isYouTubeRequestRateLimited(req, "bundle", RATE_LIMIT_REQUESTS)) {
+  if (isYouTubeRequestRateLimited(req, "bundle", RATE_LIMIT_REQUESTS, 60_000, rateLimitScopeKey(req, auth.identity))) {
     return NextResponse.json(
       { success: false, reason: "요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.", videos: [] },
       { status: 429, headers: { "Retry-After": "60" } }
@@ -105,7 +109,7 @@ export async function POST(req: NextRequest) {
       ? requestedChannels
       : matchedPreset?.channels ?? DEFAULT_YOUTUBE_BUNDLES[0].channels;
     const bundleName = String(body.bundleName ?? matchedPreset?.name ?? "유튜브 묶음").trim().slice(0, 80) || "유튜브 묶음";
-    const key = cacheKey(bundleId, bundleName, channels);
+    const key = cacheKey(bundleId, bundleName, channels, auth.isSignedIn);
 
     if (!refresh) {
       const cached = bundleCache.get(key);
@@ -130,7 +134,7 @@ export async function POST(req: NextRequest) {
     );
 
     let briefing = allVideos.length > 0 ? localBriefing(bundleName, allVideos) : null;
-    if (allVideos.length > 0) {
+    if (auth.isSignedIn && allVideos.length > 0) {
       const summaryItems = allVideos.slice(0, 6).map((video) => ({
         id: video.id,
         title: `[${video.sourceChannelName || video.channelTitle}] ${video.title}`,

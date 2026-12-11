@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { STORY_PRESET_ID } from "@/lib/ai/baristaStory";
+import { rateLimitScopeKey, requireValidSession } from "@/lib/auth/apiGuard";
+import { isApiRateLimited } from "@/lib/youtube/rateLimit";
 import {
   generateGeminiContent,
   geminiResponseText,
@@ -11,9 +13,23 @@ import {
 } from "@/lib/ai/baristaIdleTalks";
 
 export async function GET(req: NextRequest) {
+  const auth = await requireValidSession();
+  if (!auth.ok) return auth.response;
+  if (isApiRateLimited(rateLimitScopeKey(req, auth.identity), "barista-talk", 20)) {
+    return NextResponse.json(
+      { error: "요청이 너무 많습니다. 잠시 후 다시 시도해 주세요." },
+      { status: 429, headers: { "Retry-After": "60" } }
+    );
+  }
+
   const { searchParams } = new URL(req.url);
-  const presetId = searchParams.get("presetId") || "karina";
-  const baristaName = searchParams.get("baristaName") || "AI 바리스타";
+  const rawPresetId = (searchParams.get("presetId") || "karina").trim();
+  const presetId = /^[a-z0-9_-]{1,40}$/i.test(rawPresetId) ? rawPresetId : "karina";
+  const rawName = (searchParams.get("baristaName") || "AI 바리스타")
+    .replace(/[\u0000-\u001f\u007f\r\n]/g, "")
+    .trim()
+    .slice(0, 20);
+  const baristaName = rawName || "AI 바리스타";
 
   // 기본 Fallback 생성기
   const getRandomFallback = () => {
@@ -28,8 +44,8 @@ export async function GET(req: NextRequest) {
     };
   };
 
-  // Gemini가 활성화되어 있지 않다면 즉시 로컬 풀 반환
-  if (!isGeminiConfigured()) {
+  // Guests and non-Gemini deployments use the local idle talk pool without paid AI calls.
+  if (!auth.isSignedIn || !isGeminiConfigured()) {
     return NextResponse.json(getRandomFallback());
   }
 

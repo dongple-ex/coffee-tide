@@ -2,13 +2,25 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { isDirectory } from "@/lib/adapters/fsScan";
-import { readSession, unauthorized, writeSession } from "@/lib/auth/cookies";
+import {
+  isLocalDesktopOnlyDisabled,
+  localOnlyDisabledResponse,
+  requireSignedInUser,
+} from "@/lib/auth/apiGuard";
+import { readSession, writeSession } from "@/lib/auth/cookies";
+import type { SessionData } from "@/lib/auth/session";
 
 const MAX_FOLDERS = 5;
 
 export async function POST(request: NextRequest) {
-  const session = await readSession();
-  if (!session) return unauthorized();
+  const auth = await requireSignedInUser();
+  if (!auth.ok) return auth.response;
+  if (isLocalDesktopOnlyDisabled()) return localOnlyDisabledResponse();
+
+  const session: SessionData = (await readSession()) ?? {
+    userEmail: auth.user.email ?? auth.user.id,
+    createdAt: new Date().toISOString(),
+  };
 
   const body = (await request.json().catch(() => ({}))) as {
     action?: "connect" | "disconnect";

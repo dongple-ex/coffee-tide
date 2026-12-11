@@ -1,19 +1,17 @@
 import { createHash } from "node:crypto";
 import type { NextRequest } from "next/server";
-import { SESSION_COOKIE } from "../auth/cookieNames";
+import { clientIpFromRequest } from "../auth/apiGuard";
 
 const windows = new Map<string, { count: number; startedAt: number }>();
 
-export function isYouTubeRequestRateLimited(
-  req: NextRequest,
+export function isApiRateLimited(
+  scopeKey: string,
   bucket: string,
   maxRequests: number,
   windowMs = 60_000
 ): boolean {
   const now = Date.now();
-  const session = req.cookies.get(SESSION_COOKIE)?.value;
-  const forwarded = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
-  const scope = createHash("sha256").update(session || forwarded || "unknown").digest("hex");
+  const scope = createHash("sha256").update(scopeKey || "unknown").digest("hex");
   const key = `${bucket}:${scope}`;
   const current = windows.get(key);
 
@@ -30,4 +28,15 @@ export function isYouTubeRequestRateLimited(
     }
   }
   return false;
+}
+
+export function isYouTubeRequestRateLimited(
+  req: NextRequest,
+  bucket: string,
+  maxRequests: number,
+  windowMs = 60_000,
+  verifiedScopeKey?: string
+): boolean {
+  const scopeKey = verifiedScopeKey || `ip:${clientIpFromRequest(req)}`;
+  return isApiRateLimited(scopeKey, bucket, maxRequests, windowMs);
 }
