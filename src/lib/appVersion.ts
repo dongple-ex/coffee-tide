@@ -2,7 +2,7 @@
  * 사용자에게 표시하는 coffeeTide 버전 — 설정 화면 및 What's New 모달에 노출된다.
  * 릴리스 시 package.json과 함께 갱신할 것. (version.test.ts에서 동기화 검증)
  */
-export const APP_VERSION = "v1.2.11";
+export const APP_VERSION = "v1.2.14";
 
 export const LS_LAST_SEEN_VERSION = "coffeetide_last_seen_version";
 
@@ -21,6 +21,65 @@ export interface ReleaseNote {
 }
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: "v1.2.14",
+    date: "2026-11-30",
+    title: "브리핑 표시와 모바일 카페 사진 개선",
+    summary: "브리핑에서 소제목과 하위 항목을 쉽게 구분하고, 좁은 화면에서도 카페 라운지의 캐릭터 사진을 온전히 볼 수 있습니다.",
+    items: [
+      {
+        type: "enhance",
+        title: "브리핑 소제목과 하위 목록 표시",
+        description: "업무 브리핑과 Spark 브리핑의 소제목에 밑줄을 넣고 관련 항목을 들여씁니다. 긴 제목과 링크는 작은 화면에서도 줄을 바꿔 표시합니다.",
+      },
+      {
+        type: "fix",
+        title: "모바일 카페 라운지 사진 겹침 수정",
+        description: "사진을 원본 비율로 표시하고 카운터와 간격을 둡니다. 사진이나 카운터 벨로 음료를 주문할 수 있습니다.",
+      },
+    ],
+  },
+  {
+    version: "v1.2.13",
+    date: "2026-11-30",
+    title: "에단 스토리 · 마지막 주문",
+    summary: "기본 바리스타 에단의 이야기에서 답을 고르면 다음 화가 달라지고, 완료한 일감에서 고른 단어가 장면에 들어갑니다.",
+    items: [
+      {
+        type: "feat",
+        title: "에단의 《마지막 주문》 6화",
+        description: "첫 잔을 깨뜨린 신입 에단이 10년 차 바리스타가 되기까지 각 화를 삽화 3장으로 읽을 수 있습니다. 에단과 윤서진은 설정의 캐릭터 사진 아래에 스토리모드 지원으로 표시됩니다.",
+      },
+      {
+        type: "feat",
+        title: "답에 따라 달라지는 다음 화",
+        description: "1·2·4화에서 에단이 어떻게 행동할지 고르면 다음 화의 대사와 장면이 달라집니다. 답은 브라우저에 저장됩니다.",
+      },
+      {
+        type: "feat",
+        title: "완료한 일감에서 찾는 이야기 소재",
+        description: "완료한 업무 제목에서 도구·역할명·문서·음식 단어를 골라 장면의 일부에 사용합니다.",
+      },
+    ],
+  },
+  {
+    version: "v1.2.12",
+    date: "2026-11-30",
+    title: "스토리모드 · 오늘 나의 일과가 웹툰으로",
+    summary: "설정의 스토리모드에서 윤서진을 선택하면 캐릭터 대화창에서 《야간기록실》을 읽을 수 있습니다.",
+    items: [
+      {
+        type: "feat",
+        title: "바리스타 대화창에서 읽는 웹툰",
+        description: "윤서진의 첫 교대부터 수석 기록관이 되기까지 6화로 이어집니다. 각 화에 삽화 3장이 들어 있습니다.",
+      },
+      {
+        type: "feat",
+        title: "오늘 할 일에서 찾는 이야기 단서",
+        description: "오늘 할 일의 단어가 장면 속 대사에 등장합니다. 스토리모드에서 업무를 완료하면 다음 화가 열립니다.",
+      },
+    ],
+  },
   {
     version: "v1.2.11",
     date: "2026-11-10",

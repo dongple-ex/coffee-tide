@@ -35,6 +35,8 @@ import {
 } from "@/lib/types/unified";
 import type { KnowledgeEvidence } from "@/lib/knowledge/contracts";
 import { isCompletedToday, isWorkflowTask } from "@/lib/data/itemTypes";
+import { getBaristaStory } from "@/lib/ai/baristaStory";
+import { recordBaristaStoryCompletion } from "@/lib/ai/baristaStoryStorage";
 import { ACTION_LABEL, ERROR_SOURCE_LABELS, FIELD_LABEL } from "@/lib/labels";
 import {
   isWithinCollectWindow,
@@ -2539,6 +2541,31 @@ export default function Home() {
     };
   }, [workflowItems, manualItems, nowTick]);
 
+  const baristaStory = getBaristaStory(copilotConfig.presetId, copilotConfig.baristaName ?? DEFAULT_COPILOT_CONFIG.baristaName);
+  const storyTaskTitles = useMemo(() => {
+    if (!baristaStory) {
+      return [];
+    }
+    const today = new Date(nowTick).toDateString();
+    const isPending = (item: UnifiedData) => !item.status || item.status === "pending";
+    const todayManualTasks = restItems.filter((item) =>
+      (item.source === "manual" || item.source === "paste") && isPending(item)
+      && new Date(item.created_at).toDateString() === today,
+    );
+    return [...new Set([...todoItems.filter(isPending), ...todayManualTasks].map(({ title }) => title))].slice(0, 24);
+  }, [baristaStory, nowTick, restItems, todoItems]);
+
+  const storyCompletedTaskTitles = useMemo(() => {
+    if (!baristaStory?.episodes.some((episode) => episode.panels.some(({ material }) => material))) {
+      return [];
+    }
+    return workflowItems
+      .filter(({ status }) => status === "completed")
+      .sort((a, b) => (Date.parse(b.completedAt ?? b.created_at) || 0) - (Date.parse(a.completedAt ?? a.created_at) || 0))
+      .slice(0, 24)
+      .map(({ title }) => title);
+  }, [baristaStory, workflowItems]);
+
   // 🔍 검색어 및 상태 필터가 적용된 파생 목록
   const { filteredTodoItems, filteredRestItems } = useMemo(() => {
     const q = taskFilterQuery.trim().toLowerCase();
@@ -2634,9 +2661,19 @@ export default function Home() {
     }
   }
 
+  function recordStoryTask(item: UnifiedData | undefined) {
+    if (baristaStory && item && item.status !== "completed" && isWorkflowTask(item)) {
+      recordBaristaStoryCompletion(userScope ?? "guest", baristaStory, item.id);
+    }
+  }
+
   function setLocalStatus(id: string, status: UnifiedData["status"]) {
-    setLocalStatusHook(id, status, [...serverMails, ...browserItems]);
+    const externalItems = [...serverMails, ...browserItems];
+    setLocalStatusHook(id, status, externalItems);
     if (status === "completed") {
+      if (baristaStory) {
+        recordStoryTask(manualItems.find((item) => item.id === id) ?? externalItems.find((item) => item.id === id));
+      }
       signalTodoCompletion();
       const activePersonaId = copilotConfig.presetId || "karina";
       pendingCompletedAffectionRef.current.set(id, activePersonaId);
@@ -2660,6 +2697,7 @@ export default function Home() {
       markBusy(item.id, true);
       try {
         await completeBrowserObsidianTask(item.id);
+        recordStoryTask(item);
         signalTodoCompletion();
         showToast("완료 도장 꾹 찍어뒀어요! (노트 체크박스도 갱신)");
         void scanBrowser();
@@ -2681,6 +2719,7 @@ export default function Home() {
       });
       const json = (await res.json()) as { message?: string; error?: string };
       if (!res.ok) throw new Error(json.error);
+      recordStoryTask(item);
       signalTodoCompletion();
       showToast(json.message ?? "완료 도장 꾹 찍어뒀어요!");
       dismissItem(item.id);
@@ -3551,6 +3590,7 @@ export default function Home() {
       data-compact-tab={activeCompactTab}
     >
       <HeaderControls
+        theme={theme}
         onLogoutHandoff={() => void handleLogoutHandoff()}
         showConn={showConn}
         onToggleConn={() => setShowConn((v) => !v)}
@@ -3764,8 +3804,12 @@ export default function Home() {
             )}
             <BaristaIdleCompanion
               key={userScope ?? "guest"}
+              showLauncher={activeCompactTab === "copilot"}
+              storyScope={userScope ?? "guest"}
+              storyTaskTitles={storyTaskTitles}
+              storyCompletedTaskTitles={storyCompletedTaskTitles}
               aiProvider={copilotConfig.aiProvider}
-              presetId={copilotConfig.presetId}
+              presetId={baristaStory?.presetId ?? copilotConfig.presetId}
               baristaName={copilotConfig.baristaName || "AI 바리스타"}
               onOpenCopilot={() => {
                 openWorkspaceTab("copilot");
@@ -4390,8 +4434,6 @@ export default function Home() {
               onToggleCollapsed={setWelcomeCardCollapsed}
               taskCount={workflowItems.filter((i) => i.status !== "completed" && i.status !== "dismissed").length}
               urgentCount={workflowItems.filter((i) => i.category === "urgent" && i.status !== "completed" && i.status !== "dismissed").length}
-              personaName={copilotConfig.baristaName || "AI 바리스타"}
-              presetId={copilotConfig.presetId}
             />
             <CopilotConversation
               bodyRef={copilotBodyRef}
@@ -4403,7 +4445,6 @@ export default function Home() {
               sparkBriefing={sparkEnabled ? sparkBriefing : null}
               hasItems={merged.length > 0}
               baristaName={copilotConfig.baristaName || "AI 바리스타"}
-              presetId={copilotConfig.presetId}
               expandedKeys={expandedQaKeys}
               unreadKeys={unreadQaKeys}
               onToggleExpand={toggleQaPair}

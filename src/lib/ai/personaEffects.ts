@@ -1,5 +1,7 @@
 // 🎨 페르소나별 시각 효과 정의 — 아바타, 파티클, 메뉴, 벨 대사, 액션 컷인을 한곳에서 관리한다.
 
+import { STORY_PRESET_ID } from "./baristaStory";
+
 export type PersonaKind =
   | "karina"
   | "barista"
@@ -13,6 +15,7 @@ export type PersonaKind =
   | "cheerleader"
   | "doggo"
   | "cat_master"
+  | typeof STORY_PRESET_ID
   | "custom";
 
 /** 파티클을 그리는 방식 */
@@ -485,6 +488,47 @@ const PERSONA_EFFECTS: Record<PersonaKind, PersonaEffect> = {
     servedMessage: (_name, drink) => `💻 ${drink} 빌드 성공. 에러 없이 원샷하세요.`,
   },
 
+  [STORY_PRESET_ID]: {
+    kind: STORY_PRESET_ID,
+    accent: "#d6a65f",
+    avatarIdle: "/barista/persona_story_seojin.webp",
+    avatarBrewing: "/barista/persona_story_seojin.webp",
+    ambient: {
+      shape: "crystal",
+      colors: ["#e7b66e", "#b2bd8d", "#f7edcf"],
+      spawnIntervalMs: 200,
+      spreadX: 0.28,
+      spreadY: 0.16,
+      riseSpeed: [-0.7, -0.3],
+      sizeRange: [2, 4],
+      growth: 0,
+      fade: 0.014,
+      gravity: 0,
+      spin: [-0.05, 0.05],
+    },
+    burst: {
+      shape: "crystal",
+      colors: ["#e7b66e", "#b2bd8d", "#f7edcf"],
+      count: 14,
+      speed: [1.2, 3.2],
+      sizeRange: [3, 6],
+      gravity: 0.04,
+      fade: 0.021,
+      spin: [-0.12, 0.12],
+    },
+    cupDecoration: "steam",
+    glintChars: [],
+    glintColor: "#e7b66e",
+    menu: CLASSIC_MENU,
+    brewBubbles: [
+      "커피 내렸어요. 잠깐 쉬고 돌아와도 기록은 여기 있을 거예요.",
+      "오늘 끝낸 일 중에 다음 사람에게 남겨 주고 싶은 한 줄이 있나요?",
+    ],
+    hoverBubble: (name) => `${name}의 따뜻한 커피 한 잔`,
+    brewingMessage: (name, drink) => `${name}가 ${drink}를 내리고 있어요.`,
+    servedMessage: (_name, drink) => `${drink} 준비했어요. 편하게 쉬어 가세요.`,
+  },
+
   // 🪄 루미엘 (대마법사)
   fantasy_mage: {
     kind: "fantasy_mage",
@@ -761,10 +805,12 @@ const PRESET_TO_KIND: Record<string, PersonaKind> = {
   cheerleader: "cheerleader",
   doggo: "doggo",
   cat_master: "cat_master",
+  [STORY_PRESET_ID]: STORY_PRESET_ID,
   custom: "custom",
 };
 
 const NAME_HINTS: { kind: PersonaKind; keywords: string[] }[] = [
+  { kind: STORY_PRESET_ID, keywords: ["윤서진", "야간기록실"] },
   { kind: "ropan", keywords: ["로판", "영애", "만찢녀", "세리아", "공녀", "베아트리체"] },
   { kind: "chaerin", keywords: ["채린", "채스터", "칼찌"] },
   { kind: "pm", keywords: ["칼퇴", "봇", "로봇"] },

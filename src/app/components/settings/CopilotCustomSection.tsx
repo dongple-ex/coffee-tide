@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
+import { getBaristaStory } from "@/lib/ai/baristaStory";
 import { CopilotUserConfig, PERSONA_PRESETS, PersonaPreset } from "@/lib/ai/harness";
 import { getPersonaEffect } from "@/lib/ai/personaEffects";
 import type { CompanionFeatureStatus } from "@/lib/companion/contracts";
@@ -9,6 +10,7 @@ import { TerminalAiSection } from "./TerminalAiSection";
 import { CompanionMemoryModal } from "@/app/components/companion/CompanionMemoryModal";
 import { CompanionGrowthCard } from "@/app/components/companion/CompanionGrowthCard";
 import styles from "../../page.module.css";
+import galleryStyles from "./copilotCustomSection.module.css";
 
 interface Props {
   config: CopilotUserConfig;
@@ -17,10 +19,11 @@ interface Props {
   onChangeFollowupHours?: (hours: number) => void;
 }
 
-type FilterCategory = "all" | "office" | "fantasy" | "daily" | "animal" | "special";
+type FilterCategory = "all" | PersonaPreset["category"];
 
 const CATEGORY_TABS: { id: FilterCategory; label: string; icon: string }[] = [
   { id: "all", label: "전체 캐릭터", icon: "✨" },
+  { id: "story", label: "스토리모드", icon: "📖" },
   { id: "office", label: "오피스 & 비서", icon: "💼" },
   { id: "fantasy", label: "판타지 & 서브컬처", icon: "🪄" },
   { id: "daily", label: "일상 & 츤데레", icon: "☕" },
@@ -164,13 +167,16 @@ export function CopilotCustomSection({
     onChangeConfig({ ...config, includeTimeEstimate: e.target.checked });
   };
 
-  const filteredPresets =
-    activeCategory === "all"
-      ? PERSONA_PRESETS
-      : PERSONA_PRESETS.filter((p) => p.category === activeCategory);
+  const filteredPresets = PERSONA_PRESETS.filter((preset) => {
+    if (activeCategory === "story") {
+      return getBaristaStory(preset.id) !== undefined;
+    }
+    return activeCategory === "all" || preset.category === activeCategory;
+  });
 
+  const selectedPresetId = config.presetId || getBaristaStory(undefined, currentName)?.presetId;
   const selectedPreset =
-    PERSONA_PRESETS.find((p) => p.id === config.presetId) ||
+    PERSONA_PRESETS.find((p) => p.id === selectedPresetId) ||
     PERSONA_PRESETS.find((p) => p.baristaName === currentName) ||
     PERSONA_PRESETS[0];
 
@@ -200,6 +206,7 @@ export function CopilotCustomSection({
           <button
             key={tab.id}
             type="button"
+            aria-pressed={activeCategory === tab.id}
             onClick={() => setActiveCategory(tab.id)}
             style={{
               padding: "6px 12px",
@@ -240,13 +247,14 @@ export function CopilotCustomSection({
         >
           {filteredPresets.map((preset) => {
             const isSelected =
-              config.presetId === preset.id ||
-              (!config.presetId && preset.id === "karina" && currentName === "카리나") ||
-              (!config.presetId && preset.id === "barista" && currentName === "AI 바리스타");
+              selectedPresetId === preset.id ||
+              (!selectedPresetId && preset.id === "karina" && currentName === "카리나");
 
             return (
-              <div
+              <button
                 key={preset.id}
+                type="button"
+                aria-pressed={isSelected}
                 onClick={() => handleSelectPreset(preset)}
                 style={{
                   flex: "0 0 200px",
@@ -260,11 +268,14 @@ export function CopilotCustomSection({
                   display: "flex",
                   flexDirection: "column",
                   gap: "6px",
+                  textAlign: "start",
+                  fontFamily: "inherit",
+                  lineHeight: "inherit",
                   transition: "all 0.15s ease",
                   boxShadow: isSelected ? "0 0 12px rgba(56, 189, 248, 0.25)" : "none",
                 }}
               >
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <span style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                   <span style={{ fontSize: "0.78rem", padding: "2px 6px", borderRadius: "6px", backgroundColor: "rgba(255, 255, 255, 0.08)", color: "var(--text-dim, #aaa)" }}>
                     {preset.badge}
                   </span>
@@ -273,33 +284,36 @@ export function CopilotCustomSection({
                       선택됨 ✓
                     </span>
                   )}
-                </div>
-                <div style={{ display: "flex", alignItems: "center", gap: "9px", minWidth: 0 }}>
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img
-                    src={getPersonaEffect(preset.id).avatarIdle}
-                    alt={`${preset.name} 캐릭터`}
-                    width={54}
-                    height={54}
-                    loading="lazy"
-                    decoding="async"
-                    style={{ width: 54, height: 54, flexShrink: 0, objectFit: "cover", objectPosition: "center 25%", borderRadius: "50%" }}
-                  />
-                  <div style={{ minWidth: 0 }}>
-                    <div style={{ fontSize: "0.88rem", fontWeight: 700, color: "var(--text, #fff)" }}>
+                </span>
+                <span style={{ display: "flex", alignItems: "center", gap: "9px", minWidth: 0 }}>
+                  <span className={galleryStyles.portrait}>
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={getPersonaEffect(preset.id).avatarIdle}
+                      alt=""
+                      width={54}
+                      height={54}
+                      loading="lazy"
+                      decoding="async"
+                      style={{ width: 54, height: 54, flexShrink: 0, objectFit: "cover", objectPosition: "center 25%", borderRadius: "50%" }}
+                    />
+                    {getBaristaStory(preset.id) && <span className={galleryStyles.storyBadge}>스토리모드 지원</span>}
+                  </span>
+                  <span style={{ minWidth: 0 }}>
+                    <span style={{ display: "block", fontSize: "0.88rem", fontWeight: 700, color: "var(--text, #fff)" }}>
                       {preset.name}
-                    </div>
+                    </span>
                     {preset.officeRole && (
-                      <div style={{ fontSize: "0.72rem", color: "var(--accent, #38bdf8)", fontWeight: 600, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                      <span style={{ display: "block", fontSize: "0.72rem", color: "var(--accent, #38bdf8)", fontWeight: 600, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                         {preset.officeRole}
-                      </div>
+                      </span>
                     )}
-                    <div style={{ fontSize: "0.75rem", color: "var(--text-dim, #888)", lineHeight: "1.3", display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" }}>
+                    <span style={{ fontSize: "0.75rem", color: "var(--text-dim, #888)", lineHeight: "1.3", display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" }}>
                       {preset.tagline}
-                    </div>
-                  </div>
-                </div>
-              </div>
+                    </span>
+                  </span>
+                </span>
+              </button>
             );
           })}
         </div>

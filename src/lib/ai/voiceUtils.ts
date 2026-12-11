@@ -1,5 +1,7 @@
 // 음성 대화 텍스트 정제 및 페르소나별 음성 튜닝 유틸리티
 
+import { STORY_PRESET_ID } from "./baristaStory";
+
 export interface PersonaVoiceConfig {
   pitch: number;
   rate: number;
@@ -18,6 +20,8 @@ export function getPersonaVoiceConfig(presetId?: string): PersonaVoiceConfig {
       return { pitch: 1.0, rate: 1.25 };
     case "senior_dev": // 테드
       return { pitch: 0.9, rate: 1.0, preferredGender: "male" };
+    case STORY_PRESET_ID:
+      return { pitch: 0.98, rate: 0.96, preferredGender: "male" };
     case "ropan": // 베아트리체
       return { pitch: 1.15, rate: 0.95, preferredGender: "female" };
     case "fantasy_mage": // 루미엘
@@ -52,6 +56,8 @@ export function getEdgePersonaVoiceConfig(presetId?: string): EdgePersonaVoiceCo
       return { voice: "ko-KR-InJoonNeural", rate: "-5%", pitch: "-8Hz" };
     case "senior_dev": // 테드
       return { voice: "ko-KR-InJoonNeural", rate: "+0%", pitch: "-4Hz" };
+    case STORY_PRESET_ID:
+      return { voice: "ko-KR-InJoonNeural", rate: "-4%", pitch: "+0Hz" };
     case "cheerleader": // 캡틴 준
     case "fitness": // 이전 저장값 호환
       return { voice: "ko-KR-InJoonNeural", rate: "+5%", pitch: "-10Hz" };

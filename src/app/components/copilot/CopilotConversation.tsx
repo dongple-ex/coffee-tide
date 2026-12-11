@@ -7,7 +7,6 @@ import IcedAmericano from "../icedAmericano";
 import MarkdownLite, { copyTextToClipboard } from "../markdownLite";
 import { EvidencePanel } from "./EvidencePanel";
 import { UiIcon } from "../UiIcon";
-import { AffectionBadge } from "../barista/AffectionBadge";
 import { isConversationOnlyMode } from "@/lib/ai/conversation";
 import styles from "../../page.module.css";
 
@@ -27,7 +26,6 @@ interface Props {
   hasItems: boolean;
   /** AI 호칭/페르소나 이름 */
   baristaName?: string;
-  presetId?: string;
   expandedKeys: Set<string>;
   unreadKeys: Set<string>;
   onToggleExpand: (pairId: string) => void;
@@ -46,7 +44,6 @@ export function CopilotConversation({
   sparkBriefing,
   hasItems,
   baristaName = "AI 바리스타",
-  presetId = "karina",
   expandedKeys,
   unreadKeys,
   onToggleExpand,
@@ -67,18 +64,13 @@ export function CopilotConversation({
 
   return (
     <div className={styles.copilotBody} ref={bodyRef}>
-      {/* 💖 캐릭터 신뢰도/호감도 게이지 상태창 */}
-      <div style={{ marginBottom: "12px" }}>
-        <AffectionBadge presetId={presetId} baristaName={baristaName} />
-      </div>
-
       {sparkEnabled && (
         <section className={styles.sparkAutonomousBriefing} aria-label="Gemini Spark 자율 수신 브리핑">
           <div className={styles.sparkAutonomousBadge}><UiIcon name="spark" size={15} />Gemini Spark 24시간 자율 비서</div>
           {sparkLoading ? (
             <p className={styles.sparkAutonomousEmpty}>최신 Gemini Spark 브리핑을 확인하고 있습니다…</p>
           ) : sparkBriefing ? (
-            <MarkdownLite text={sparkBriefing} />
+            <MarkdownLite text={sparkBriefing} briefing />
           ) : (
             <p className={styles.sparkAutonomousEmpty}>
               최근 24시간 동안 수신된 Gemini Spark 브리핑이 없습니다.
@@ -215,7 +207,7 @@ export function CopilotConversation({
                       </button>
                     </div>
                   )}
-                  <MarkdownLite text={pair.aiText} />
+                  <MarkdownLite text={pair.aiText} briefing={!isNaturalConversation} />
                   {!isNaturalConversation && (
                     <EvidencePanel evidences={pair.evidences} onCompleteItem={onCompleteItem} />
                   )}

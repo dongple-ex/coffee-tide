@@ -11,6 +11,7 @@ export interface BaristaBrewingProps {
   statusText?: string;
   onClick?: () => void;
   className?: string;
+  showSpeechBubble?: boolean;
   showBubbleOnHover?: boolean;
   personaName?: string;
   visualMode?: "3d" | "svg";
@@ -23,6 +24,7 @@ export function BaristaBrewing({
   statusText,
   onClick,
   className,
+  showSpeechBubble = true,
   showBubbleOnHover = true,
   personaName = "AI 바리스타",
   visualMode = "3d",
@@ -39,15 +41,17 @@ export function BaristaBrewing({
   const isIced = effect.cupDecoration === "glint";
 
   const handleClick = () => {
-    const pool = effect.brewBubbles;
-    const randomMsg = pool[Math.floor(Math.random() * pool.length)];
-    setBubbleMessage(randomMsg);
-    setTimeout(() => setBubbleMessage(null), 3500);
+    if (showSpeechBubble) {
+      const pool = effect.brewBubbles;
+      const randomMsg = pool[Math.floor(Math.random() * pool.length)];
+      setBubbleMessage(randomMsg);
+      setTimeout(() => setBubbleMessage(null), 3500);
+    }
     onClick?.();
   };
 
   const currentBubble =
-    bubbleMessage || (isHovered && showBubbleOnHover ? effect.hoverBubble(personaName) : statusText);
+    showSpeechBubble && (bubbleMessage || (isHovered && showBubbleOnHover ? effect.hoverBubble(personaName) : statusText));
 
   return (
     <div
@@ -73,7 +77,6 @@ export function BaristaBrewing({
           isBrewing={isBrewing}
           personaName={personaName}
           presetId={presetId}
-          onClick={handleClick}
         />
       ) : (
         <svg
