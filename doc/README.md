@@ -36,6 +36,7 @@ doc/
 ├── 20-desktop-barista-mini-card.md  웹 미니카드·Windows 보조 앱·단축키·창 제어
 ├── 21-conversational-task-actions.md 대화형 업무 조작 계약과 검증
 ├── 22-terminal-ai-connector-implementation.md Claude Code·Codex CLI 대화 연결 구현서
+├── 23-work-canvas-editor/           업무 캔버스·문서 에디터 통합 설계와 개발 안내
 ├── ai-completion-notifications.md   서버 AI 작업 결과 저장·복귀·푸시 운영 조건
 ├── spec/                            단계별 기능 상세 스펙 (phaseN)
 └── legacy_timepilot/                구 TimePilot 시절 역사 문서
@@ -77,6 +78,8 @@ doc/
 ---
 
 ## 최근 기능·운영 문서
+
+- [업무 캔버스와 문서 에디터 개발 안내](./23-work-canvas-editor/README.md) · [통합 설계](./23-work-canvas-editor/INTEGRATION.md) · [업무 에이전트 설계](./23-work-canvas-editor/SPEC.md) · [HTML 시안](./23-work-canvas-editor/CoffeeTide-Canvas-Flow.html) (제품 적용 전)
 
 - [웹 미니카드·데스크톱 연결·왼쪽 Shift 두 번](./20-desktop-barista-mini-card.md)
 - [대화형 업무 조작·후보 선택·외부 저장 범위](./21-conversational-task-actions.md)
