@@ -82,8 +82,8 @@ export async function grant(tx: WorkStore, body: Data) {
   const old = await tx.one("work_input_grants", { request_id: requestId });
   if (old) {
     ensure(old.fingerprint === digest, 409, "REQUEST_KEY_REUSED", "이미 다른 범위에 사용한 요청 번호입니다.");
-    tx.before(old.expires_at);
-    await scopeInput(tx, old.scope);
+    if (!old.consumed_at) { tx.before(old.expires_at); }
+    await scopeInput(tx, old.scope, old.consumed_at ? "read" : "before");
     return grantReply(old);
   }
   const { agent } = await assignment(tx, scope.taskId, scope.boardItemId, scope.agentId);
