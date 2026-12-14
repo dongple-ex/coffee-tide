@@ -5,7 +5,7 @@
 
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import dynamic from "next/dynamic";
 import { AiJobRecovery } from "./components/copilot/AiJobRecovery";
 import { AiJobPendingError, requestAiJob } from "@/lib/ai/jobs/client";
@@ -87,7 +87,10 @@ import {
   type UserSettingsEnvelopeMap,
 } from "@/lib/sync/settingsMerge";
 import { useModalA11y } from "./hooks/useModalA11y";
-import { manualItemsStorageKey, useManualItems } from "./hooks/useManualItems";
+import { loadManualState, manualItemsStorageKey, useManualItems } from "./hooks/useManualItems";
+import { resolveWorkspaceOwner, saveBoardSnapshot } from "@/lib/canvas/workspaceScope";
+import { isWorkCanvasItem } from "@/lib/canvas/workCanvas";
+import { WorkCanvasView } from "./components/canvas/WorkCanvasView";
 import { useWeather } from "./hooks/useWeather";
 import { usePushSubscription } from "./hooks/usePushSubscription";
 import { HeaderControls, Theme } from "./components/HeaderControls";
@@ -353,14 +356,21 @@ export default function Home() {
   const [phase, setPhase] = useState<Phase>("loading");
   const [authUserEmail, setAuthUserEmail] = useState<string>();
   const userScope = useMemo(() => computeUserScope(authUserEmail), [authUserEmail]);
+  const [workspaceOwner, setWorkspaceOwner] = useState<{ id: string; scope: string }>();
+  const workspaceScope = workspaceOwner?.scope ?? "guest";
+  const documentScope = workspaceOwner?.id ?? "guest";
+  const workspaceEpoch = useMemo(() => ({ owner: documentScope }), [documentScope]);
+  const currentWorkspace = useRef(workspaceEpoch);
+  const [workCanvas, setWorkCanvas] = useState<{ taskId: string; owner: string }>();
+  const openWorkCanvas = (taskId: string) => setWorkCanvas({ taskId, owner: documentScope });
   const terminalScopeRef = useRef(userScope);
   useEffect(() => {
     terminalScopeRef.current = userScope;
     return () => cancelTerminalAi();
   }, [userScope]);
   const manualStorageKey = useMemo(
-    () => manualItemsStorageKey(userScope ?? "guest"),
-    [userScope]
+    () => manualItemsStorageKey(workspaceScope),
+    [workspaceScope]
   );
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState<string>();
@@ -383,7 +393,7 @@ export default function Home() {
     setLocalStatus: setLocalStatusHook,
     deleteLocal,
     classifyManualItem,
-  } = useManualItems({ showToast, storageScope: userScope ?? "guest" });
+  } = useManualItems({ showToast, storageScope: workspaceScope });
 
   const {
     weatherEnabled,
@@ -431,8 +441,8 @@ export default function Home() {
     retrySync,
     resolveConflict,
     dismissConflict,
-  } = useCloudSync(userScope ?? "guest");
-  const activeHydrationScope = userScope ?? "guest";
+  } = useCloudSync(workspaceScope, workspaceOwner?.id);
+  const activeHydrationScope = workspaceScope;
   const cloudHydratedScopeRef = useRef<string | null>(null);
   // 하이드레이션 요청의 단일 비행 보장 (StrictMode 이중 실행·리렌더 재발사 방지)
   const cloudHydrationStartedScopeRef = useRef<string | null>(null);
@@ -636,27 +646,34 @@ export default function Home() {
   );
 
   // 로컬 스토리지에서 캔버스 문서 로딩
-  useEffect(() => {
-    const { docs, activeId } = loadCanvasDocsFromLS();
-    if (docs.length > 0) {
-      setCanvasDocs(docs);
-      const matched = docs.find((d) => d.id === activeId) || docs[0];
-      setActiveCanvasDoc(matched);
+  useLayoutEffect(() => {
+    currentWorkspace.current = workspaceEpoch;
+    const { docs, activeId, error } = loadCanvasDocsFromLS(documentScope);
+    setCanvasDocs(docs);
+    setActiveCanvasDoc(docs.find((doc) => doc.id === activeId) ?? docs[0] ?? null);
+    setIsCanvasOpen(false);
+    setWorkCanvas(undefined);
+    setIsArchiveOpen(false);
+    if (error) { showToast(error); }
+  }, [documentScope, workspaceEpoch, showToast]);
+
+  const saveDocuments = useCallback((docs: CanvasDocument[], activeId: string | null) => {
+    if (currentWorkspace.current !== workspaceEpoch) { return; }
+    if (!saveCanvasDocsToLS(docs, activeId, documentScope)) {
+      showToast("문서를 이 기기에 저장할 수 없습니다. 닫기 전에 내보내 주세요.");
     }
-  }, []);
+  }, [workspaceEpoch, documentScope, showToast]);
 
   // 캔버스 문서 업데이트 및 로컬 저장
   const handleUpdateCanvasDoc = useCallback((updatedDoc: CanvasDocument) => {
+    if (currentWorkspace.current !== workspaceEpoch) { return; }
+    const next = canvasDocs.some((d) => d.id === updatedDoc.id)
+      ? canvasDocs.map((d) => (d.id === updatedDoc.id ? updatedDoc : d))
+      : [updatedDoc, ...canvasDocs];
     setActiveCanvasDoc(updatedDoc);
-    setCanvasDocs((prev) => {
-      const exists = prev.some((d) => d.id === updatedDoc.id);
-      const next = exists
-        ? prev.map((d) => (d.id === updatedDoc.id ? updatedDoc : d))
-        : [updatedDoc, ...prev];
-      saveCanvasDocsToLS(next, updatedDoc.id);
-      return next;
-    });
-  }, []);
+    setCanvasDocs(next);
+    saveDocuments(next, updatedDoc.id);
+  }, [canvasDocs, saveDocuments, workspaceEpoch]);
 
   const handleArchiveCanvasDoc = useCallback(async (document: CanvasDocument) => {
     if (archiveBusy) return;
@@ -666,10 +683,11 @@ export default function Home() {
         saveToDrive: driveBackupEnabled,
         ownerScope: userScope ?? "guest",
       });
+      if (currentWorkspace.current !== workspaceEpoch) { return; }
       const remaining = canvasDocs.filter((candidate) => candidate.id !== document.id);
       setCanvasDocs(remaining);
       setActiveCanvasDoc(remaining[0] ?? null);
-      saveCanvasDocsToLS(remaining, remaining[0]?.id ?? null);
+      saveDocuments(remaining, remaining[0]?.id ?? null);
       setIsCanvasOpen(false);
       setArchiveRefreshToken((current) => current + 1);
       showToast(
@@ -690,7 +708,7 @@ export default function Home() {
     } finally {
       setArchiveBusy(false);
     }
-  }, [archiveBusy, canvasDocs, driveBackupEnabled, showToast, userScope]);
+  }, [archiveBusy, canvasDocs, driveBackupEnabled, showToast, userScope, saveDocuments, workspaceEpoch]);
 
   const handleOpenArchivedDocument = useCallback((archive: KnowledgeArchiveDocument) => {
     const restored: CanvasDocument = {
@@ -706,12 +724,12 @@ export default function Home() {
     const next = [restored, ...canvasDocs.filter((document) => document.id !== restored.id)];
     setCanvasDocs(next);
     setActiveCanvasDoc(restored);
-    saveCanvasDocsToLS(next, restored.id);
+    saveDocuments(next, restored.id);
     setIsArchiveOpen(false);
     setCanvasPopout(false);
     setIsCanvasOpen(true);
     showToast("아카이브 문서를 캔버스에서 다시 열었습니다.");
-  }, [canvasDocs, showToast]);
+  }, [canvasDocs, showToast, saveDocuments]);
 
   const handleOpenArchive = useCallback(() => {
     setCanvasPopout(false);
@@ -1428,16 +1446,15 @@ export default function Home() {
         history: [content],
         historyIndex: 0,
       };
+      if (currentWorkspace.current !== workspaceEpoch) { return; }
       setActiveCanvasDoc(newDoc);
-      setCanvasDocs((prev) => {
-        const next = [newDoc, ...prev];
-        saveCanvasDocsToLS(next, newDoc.id);
-        return next;
-      });
+      const next = [newDoc, ...canvasDocs];
+      setCanvasDocs(next);
+      saveDocuments(next, newDoc.id);
       setIsCanvasOpen(true);
       showToast("AI 캔버스 작업 공간을 열었습니다.");
     },
-    [showToast]
+    [showToast, canvasDocs, saveDocuments, workspaceEpoch]
   );
 
   // 상단 헤더 토글 버튼
@@ -1456,13 +1473,13 @@ export default function Home() {
         };
         setActiveCanvasDoc(defaultDoc);
         setCanvasDocs([defaultDoc]);
-        saveCanvasDocsToLS([defaultDoc], defaultDoc.id);
+        saveDocuments([defaultDoc], defaultDoc.id);
       }
       setIsCanvasOpen(true);
     } else {
       setIsCanvasOpen(false);
     }
-  }, [activeCanvasDoc, isCanvasOpen]);
+  }, [activeCanvasDoc, isCanvasOpen, saveDocuments]);
 
   // 캔버스에서 추출된 할 일들을 메인 '오늘의 행동 지침'에 추가
   const handleRegisterCanvasTasks = useCallback(
@@ -1650,12 +1667,17 @@ export default function Home() {
     let active = true;
     try {
       const supabase = createBrowserSupabaseClient();
-      void supabase.auth.getUser().then(async ({ data }) => {
-        if (!active) return;
+      let generation = 0;
+      let verifiedId: string | undefined;
+      const verify = async (attempt: number, expectedId?: string) => {
+        const { data } = await supabase.auth.getUser();
+        if (!active || attempt !== generation || (expectedId && data.user?.id !== expectedId)) { return; }
+        verifiedId = data.user?.id;
         setAuthUserEmail(data.user?.email);
+        setWorkspaceOwner(data.user ? resolveWorkspaceOwner(data.user.id, data.user.email) : undefined);
         if (data.user) {
           await fetch("/api/auth/bootstrap", { method: "POST" }).catch(() => null);
-          if (active) void fetchMails(true);
+          if (active && attempt === generation) { void fetchMails(true); }
         }
         const searchParams = new URLSearchParams(window.location.search);
         const authErrorCode = searchParams.get("authError");
@@ -1684,9 +1706,17 @@ export default function Home() {
             // URL 교체 실패 무시
           }
         }
-      });
-      const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
-        if (active) setAuthUserEmail(session?.user.email);
+      };
+      void verify(generation);
+      const { data: listener } = supabase.auth.onAuthStateChange((event, session) => {
+        if (!active || event === "INITIAL_SESSION" || (session && verifiedId === session.user.id)) { return; }
+        const attempt = ++generation;
+        verifiedId = undefined;
+        setWorkspaceOwner(undefined);
+        setAuthUserEmail(undefined);
+        if (session) {
+          queueMicrotask(() => { if (active && attempt === generation) { void verify(attempt, session.user.id); } });
+        }
       });
 
       return () => {
@@ -2049,7 +2079,6 @@ export default function Home() {
       }
       setWorkNotes(restoredWorkNotes);
       setSubTasksMap(restoredSubTasks);
-      saveLS(manualStorageKey, cloudState.items);
       saveLS(LS_CUSTOM_WIDGETS, cloudState.widgets);
       saveLS(LS_RULES, cloudState.rules);
       saveLS(LS_DISMISSED, cloudState.dismissedIds);
@@ -2062,7 +2091,6 @@ export default function Home() {
     },
     [
       buildCurrentSettingsSnapshot,
-      manualStorageKey,
       readStage2LocalValues,
       saveBriefTime,
       setCustomWidgets,
@@ -2085,12 +2113,13 @@ export default function Home() {
       dismissedIds: snapshot.dismissed,
       settings: localSettings,
     });
+    if (currentWorkspace.current !== workspaceEpoch || cloudLocalStateRef.current.manualItems !== snapshot.manualItems) { return null; }
     if (cloudState) {
       applyCloudState(cloudState, snapshot.workNotes, snapshot.subTasksMap);
     }
     void syncAffectionProfilesFromServer();
     return cloudState;
-  }, [applyCloudState, buildLocalSettingsPayload, fetchUserData]);
+  }, [applyCloudState, buildLocalSettingsPayload, fetchUserData, workspaceEpoch]);
 
   useEffect(() => {
     if (
@@ -2293,7 +2322,10 @@ export default function Home() {
     const onStorage = (e: StorageEvent) => {
       if (e.newValue === null) return;
       try {
-        if (e.key === manualStorageKey) setManualItems(JSON.parse(e.newValue));
+        if (e.key === manualStorageKey) {
+          const fresh = loadManualState(workspaceScope);
+          if (fresh.error) { showToast(fresh.error); } else { setManualItems(fresh.items); }
+        }
         else if (e.key === LS_RULES) setRules(JSON.parse(e.newValue));
         else if (e.key === LS_DISMISSED) setDismissed(JSON.parse(e.newValue));
         else if (e.key === LS_FOLLOWUP) setFollowupHours(JSON.parse(e.newValue));
@@ -2304,7 +2336,7 @@ export default function Home() {
     };
     window.addEventListener("storage", onStorage);
     return () => window.removeEventListener("storage", onStorage);
-  }, [manualStorageKey, setManualItems]);
+  }, [manualStorageKey, setManualItems, workspaceScope, showToast]);
 
   // 드라이브 영구 저장은 Google 연동 시에만 기본 ON (정본 원칙 3: 연동은 증강 기능 —
   // 무연동 사용자의 기본 업로드 경로가 '연동하라'는 에러로 시작되면 안 된다).
@@ -3562,6 +3594,8 @@ export default function Home() {
         contentExpanded={expanded.has(item.id)}
         onToggleContent={() => toggleExpand(item.id)}
         workNoteOpen={openWorkNoteId === item.id}
+        onOpenWorkCanvas={canvasEnabled || manualItems.some(row => isWorkCanvasItem(row) && "sourceRef" in row && row.sourceRef === item.id)
+          ? () => openWorkCanvas(item.id) : undefined}
         onToggleWorkNote={() => setOpenWorkNoteId((prev) => (prev === item.id ? null : item.id))}
         workNote={workNotes[item.id] || ""}
         onChangeWorkNote={(note) => handleSaveWorkNote(item.id, note)}
@@ -4062,6 +4096,11 @@ export default function Home() {
               value={taskFilterQuery}
               onChange={(e) => setTaskFilterQuery(e.target.value)}
             />
+            {(canvasEnabled || manualItems.some(isWorkCanvasItem)) && (
+              <button type="button" className={styles.taskFilterChip} onClick={() => openWorkCanvas("")}>
+                <UiIcon name="widgets" size={14} /> 내 업무 캔버스
+              </button>
+            )}
             <div className={styles.taskFilterChips}>
               <button
                 type="button"
@@ -4548,6 +4587,7 @@ export default function Home() {
               await fetch("/api/auth/signout", { method: "POST" });
             } catch {}
             setAuthUserEmail(undefined);
+            setWorkspaceOwner(undefined);
             cloudHydratedScopeRef.current = null;
             cloudHydrationStartedScopeRef.current = null;
             setPhase("landing");
@@ -4581,6 +4621,7 @@ export default function Home() {
             if (!response.ok) throw new Error(result.error || "계정을 삭제하지 못했습니다.");
             await createBrowserSupabaseClient().auth.signOut({ scope: "local" }).catch(() => undefined);
             setAuthUserEmail(undefined);
+            setWorkspaceOwner(undefined);
             cloudHydratedScopeRef.current = null;
             cloudHydrationStartedScopeRef.current = null;
             window.location.replace("/");
@@ -4755,9 +4796,7 @@ export default function Home() {
           }}
           onResolve={async (choice, conflict) => {
             const items = await resolveConflict(choice, conflict);
-            const unifiedItems = items as UnifiedData[];
-            setManualItems(unifiedItems);
-            saveLS(manualStorageKey, unifiedItems);
+            if (currentWorkspace.current === workspaceEpoch) { setManualItems(items); }
           }}
         />
       )}
@@ -4870,6 +4909,29 @@ export default function Home() {
       )}
 
       {/* 🖌️ AI 캔버스 작업 공간 — PC(일반 뷰)는 별도 창, 모바일(축소 모드)은 상하 배치 오버레이 */}
+      {workCanvas?.owner === documentScope && (
+        <WorkCanvasView
+          key={documentScope}
+          ownerScope={documentScope}
+          initialTaskId={workCanvas.taskId}
+          tasks={workflowItems}
+          items={manualItems}
+          documents={canvasDocs}
+          enabled={canvasEnabled}
+          onClose={() => setWorkCanvas(undefined)}
+          onGeneralEditor={() => {
+            setWorkCanvas(undefined);
+            setCanvasPopout(false);
+            if (!isCanvasOpen) { handleToggleCanvas(); }
+          }}
+          onSave={(previous, next) => {
+            if (currentWorkspace.current !== workspaceEpoch || !canvasEnabled) {
+              throw new Error("계정 또는 편집 설정이 바뀌었습니다. 캔버스를 다시 열어 주세요.");
+            }
+            setManualItems(saveBoardSnapshot(manualStorageKey, manualItems, previous, next));
+          }}
+        />
+      )}
       {canvasEnabled && isCanvasOpen && activeCanvasDoc &&
         (canvasPopout ? (
           <CanvasWindowPortal

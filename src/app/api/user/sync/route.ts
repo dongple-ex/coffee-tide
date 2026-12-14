@@ -24,7 +24,7 @@ async function getCloudIdentity(provider: ReturnType<typeof getActiveDbProvider>
   return session ? { id: session.userEmail, email: session.userEmail } : null;
 }
 
-export async function GET() {
+export async function GET(request?: Request) {
   const provider = getActiveDbProvider();
   if (provider === "guest") {
     return NextResponse.json({
@@ -36,7 +36,7 @@ export async function GET() {
   }
 
   const identity = await getCloudIdentity(provider);
-  if (!identity) return unauthorized();
+  if (!identity || (provider === "supabase" && request?.headers.has("x-ct-owner") && request.headers.get("x-ct-owner") !== identity.id)) { return unauthorized(); }
 
   const state = await getCloudUserData(identity.id, identity.supabase);
   return NextResponse.json({ success: true, provider, state });
@@ -55,7 +55,7 @@ export async function POST(request: Request) {
     }
 
     const identity = await getCloudIdentity(provider);
-    if (!identity) return unauthorized();
+    if (!identity || (provider === "supabase" && request?.headers.has("x-ct-owner") && request.headers.get("x-ct-owner") !== identity.id)) { return unauthorized(); }
 
     const body = (await request.json()) as { state?: UserCloudState };
     if (!body.state) {

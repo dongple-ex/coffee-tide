@@ -8,6 +8,9 @@ export async function GET(req: NextRequest) {
   const auth = await requireSupabaseUser();
   if (!auth.ok) return auth.response;
   const { supabase, user } = auth;
+  if (req.headers.has("x-ct-owner") && req.headers.get("x-ct-owner") !== user.id) {
+    return NextResponse.json({ error: "계정이 바뀌었습니다. 다시 로그인해 주세요." }, { status: 401 });
+  }
 
   const { searchParams } = new URL(req.url);
   const cursor = searchParams.get("cursor");

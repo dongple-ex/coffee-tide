@@ -6,6 +6,7 @@
 import { applyRules, AutomationRule, ProcessedData } from "@/lib/automation/rules";
 import { isWithinDays, pickWindowDays, ViewWindowSetting } from "@/lib/collectWindow";
 import { UnifiedData } from "@/lib/types/unified";
+import { isWorkCanvasItem } from "@/lib/canvas/workCanvas";
 
 export type ViewItem = ProcessedData & { overdue: number };
 
@@ -47,7 +48,7 @@ export function buildMergedView(
   const mergedServer = serverMails.map((s) => manualMap.get(s.id) ?? s);
 
   const all = [...pureManual, ...mergedServer];
-  const visible = all.filter((i) => !dismissedIds.has(i.id));
+  const visible = all.filter((i) => !dismissedIds.has(i.id) && !isWorkCanvasItem(i));
   const processed = applyRules(visible, rules);
 
   const now = nowTimestamp ?? Date.now();

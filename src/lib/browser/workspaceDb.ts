@@ -1,10 +1,16 @@
 import type { WorkspaceItem } from "../data/contracts";
 import type { SyncConflict, SyncMutation } from "../sync/contracts";
+import { guestCanvasIds } from "../sync/merge";
 
 const DB_NAME_PREFIX = "coffeeTide_workspace_db";
 const DB_VERSION = 1;
-const WORKSPACE_STORES = ["items", "mutations", "conflicts", "sync_meta", "local_assets"] as const;
-const TRANSFER_STORES = ["items", "mutations", "conflicts", "local_assets"] as const;
+const TRANSFER_STORES = ["items", "mutations", "conflicts"] as const;
+
+interface LegacyRecords {
+  items: WorkspaceItem[];
+  mutations: SyncMutation[];
+  conflicts: SyncConflict[];
+}
 
 const dbPromises = new Map<string, Promise<IDBDatabase>>();
 const legacyClaimPromises = new Map<string, Promise<void>>();
@@ -61,56 +67,69 @@ function openIndexedDb(dbName: string): Promise<IDBDatabase> {
   return dbPromise;
 }
 
-async function readAllStores(db: IDBDatabase): Promise<Record<string, unknown[]>> {
+async function readLegacyRecords(db: IDBDatabase): Promise<LegacyRecords> {
   return new Promise((resolve, reject) => {
-    const tx = db.transaction([...WORKSPACE_STORES], "readonly");
-    const records: Record<string, unknown[]> = {};
-    for (const storeName of WORKSPACE_STORES) {
-      const request = tx.objectStore(storeName).getAll();
-      request.onsuccess = () => {
-        records[storeName] = request.result ?? [];
-      };
-    }
-    tx.oncomplete = () => resolve(records);
-    tx.onerror = () => reject(tx.error ?? new Error("기존 로컬 작업을 읽지 못했습니다."));
+    const tx = db.transaction([...TRANSFER_STORES], "readonly");
+    const items = tx.objectStore("items").getAll();
+    const mutations = tx.objectStore("mutations").getAll();
+    const conflicts = tx.objectStore("conflicts").getAll();
+    tx.oncomplete = () => resolve({ items: items.result, mutations: mutations.result, conflicts: conflicts.result });
     tx.onabort = () => reject(tx.error ?? new Error("기존 로컬 작업 읽기가 중단되었습니다."));
   });
 }
 
 async function claimLegacyWorkspace(targetDbName: string): Promise<void> {
   const sourceDb = await openIndexedDb(DB_NAME_PREFIX);
-  const targetDb = await openIndexedDb(targetDbName);
-  const records = await readAllStores(sourceDb);
-  const hasTransferData = TRANSFER_STORES.some((storeName) => records[storeName]?.length > 0);
-  const hasSourceData = hasTransferData || (records.sync_meta?.length ?? 0) > 0;
-  if (!hasSourceData) return;
+  const records = await readLegacyRecords(sourceDb);
+  if (!TRANSFER_STORES.some((name) => records[name].length > 0)) { return; }
 
-  if (hasTransferData) {
-    await new Promise<void>((resolve, reject) => {
-      const tx = targetDb.transaction([...TRANSFER_STORES], "readwrite");
-      for (const storeName of TRANSFER_STORES) {
-        const store = tx.objectStore(storeName);
-        for (const record of records[storeName] ?? []) store.put(record);
-      }
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error ?? new Error("기존 로컬 작업을 계정 저장소로 옮기지 못했습니다."));
-      tx.onabort = () => reject(tx.error ?? new Error("기존 로컬 작업 이전이 중단되었습니다."));
-    });
+  const targetDb = await openIndexedDb(targetDbName);
+  const account = await readLegacyRecords(targetDb);
+  const excluded = guestCanvasIds([
+    ...records.items,
+    ...records.mutations.map((entry) => ({ ...entry.payload, id: entry.itemId })),
+    ...records.conflicts.flatMap((entry) => [entry.localItem, entry.serverItem]),
+  ]);
+  for (const item of account.items) { excluded.add(item.id); }
+  for (const entry of [...account.mutations, ...account.conflicts]) { excluded.add(entry.itemId); }
+  const pendingKeys = new Set(account.mutations.map((entry) => entry.mutationId));
+  for (const entry of records.mutations) {
+    if (pendingKeys.has(entry.mutationId) || entry.itemId.startsWith("work-canvas:")) { excluded.add(entry.itemId); }
   }
+  const transfer = {
+    items: records.items.filter((item) => !excluded.has(item.id)),
+    mutations: records.mutations.filter((entry) => !excluded.has(entry.itemId)),
+    conflicts: records.conflicts.filter((entry) => !excluded.has(entry.itemId)),
+  };
+  if (!TRANSFER_STORES.some((name) => transfer[name].length > 0)) { return; }
 
   await new Promise<void>((resolve, reject) => {
-    const tx = sourceDb.transaction([...WORKSPACE_STORES], "readwrite");
-    for (const storeName of WORKSPACE_STORES) tx.objectStore(storeName).clear();
+    const tx = targetDb.transaction([...TRANSFER_STORES], "readwrite");
+    for (const name of TRANSFER_STORES) {
+      const store = tx.objectStore(name);
+      for (const record of transfer[name]) { store.add(record); }
+    }
     tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error ?? new Error("이전한 로컬 작업을 정리하지 못했습니다."));
+    tx.onabort = () => reject(tx.error ?? new Error("기존 로컬 작업 이전이 중단되었습니다."));
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    const tx = sourceDb.transaction([...TRANSFER_STORES], "readwrite");
+    for (const name of TRANSFER_STORES) {
+      const store = tx.objectStore(name);
+      for (const record of transfer[name]) {
+        const key = "mutationId" in record ? record.mutationId : "itemId" in record ? record.itemId : record.id;
+        const current = store.get(key);
+        current.onsuccess = () => {
+          if (JSON.stringify(current.result) === JSON.stringify(record)) { store.delete(key); }
+        };
+      }
+    }
+    tx.oncomplete = () => resolve();
     tx.onabort = () => reject(tx.error ?? new Error("이전한 로컬 작업 정리가 중단되었습니다."));
   });
 }
 
-/**
- * 게스트는 기존 전역 DB 이름을 계속 사용합니다. 로그인 계정이 처음 접근할 때 전역 DB에 남아 있던
- * 업무, 대기 mutation, 충돌 및 로컬 파일을 계정 DB로 승계한 뒤 전역 DB를 비웁니다.
- */
 export async function getIndexedDb(ownerScope: string): Promise<IDBDatabase> {
   const dbName = workspaceDbName(ownerScope);
   if (dbName === DB_NAME_PREFIX) return openIndexedDb(dbName);

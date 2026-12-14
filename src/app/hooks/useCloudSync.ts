@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { WorkspaceItem } from "@/lib/data/contracts";
 import type { UnifiedData } from "@/lib/types/unified";
 import type { UserCloudState } from "@/lib/db/syncAdapter";
@@ -19,7 +19,8 @@ import {
   idbReplaceItems,
   idbSaveConflict,
 } from "@/lib/browser/workspaceDb";
-import { mergeItemChanges } from "@/lib/sync/merge";
+import { getSyncConflictFields, guestCanvasIds, mergeItemChanges } from "@/lib/sync/merge";
+import { isWorkCanvasItem, readBoard } from "@/lib/canvas/workCanvas";
 import { buildConflictResolutionPlan } from "@/lib/sync/conflictResolution";
 import { mergeUserCloudSettings } from "@/lib/sync/settingsMerge";
 import { generateId } from "@/lib/ids";
@@ -57,7 +58,7 @@ function toWorkspaceItem(item: UnifiedData | WorkspaceItem): WorkspaceItem {
   };
 }
 
-function mergeLocalSnapshots(primary: WorkspaceItem[], secondary: WorkspaceItem[]): WorkspaceItem[] {
+function mergeLocalSnapshots(primary: WorkspaceItem[], secondary: WorkspaceItem[]): WorkspaceItem[] | null {
   const merged = new Map(secondary.map((item) => [item.id, item]));
   for (const item of primary) {
     const other = merged.get(item.id);
@@ -65,6 +66,7 @@ function mergeLocalSnapshots(primary: WorkspaceItem[], secondary: WorkspaceItem[
       merged.set(item.id, item);
       continue;
     }
+    if (!canMergeBoard(item, other) && hasItemChanged(item, other)) { return null; }
     const itemTime = Date.parse(item.updatedAt || item.created_at) || 0;
     const otherTime = Date.parse(other.updatedAt || other.created_at) || 0;
     merged.set(item.id, itemTime >= otherTime ? item : other);
@@ -72,7 +74,17 @@ function mergeLocalSnapshots(primary: WorkspaceItem[], secondary: WorkspaceItem[
   return Array.from(merged.values());
 }
 
+function canMergeBoard(previous: WorkspaceItem, next: WorkspaceItem): boolean {
+  if (!isWorkCanvasItem(previous) && !isWorkCanvasItem(next)) { return true; }
+  const a = readBoard(previous);
+  const b = readBoard(next);
+  return Boolean(a && b && a.taskId === b.taskId && a.createdAt === b.createdAt);
+}
+
 function hasItemChanged(previous: WorkspaceItem, next: WorkspaceItem): boolean {
+  if (isWorkCanvasItem(previous) || isWorkCanvasItem(next)) {
+    return getSyncConflictFields(previous, next).length > 0;
+  }
   const comparable = (item: WorkspaceItem) => ({
     title: item.title,
     content: item.content,
@@ -100,7 +112,14 @@ function mergeByKey<T>(cloud: T[], local: T[], getKey: (item: T) => string): T[]
   return Array.from(merged.values());
 }
 
-export function useCloudSync(ownerScope: string = "guest") {
+export function useCloudSync(ownerScope: string = "guest", ownerId?: string) {
+  const session = useMemo(() => ({
+    scope: ownerScope,
+    ownerId,
+    headers: ownerId ? { "x-ct-owner": ownerId } : undefined,
+  }), [ownerScope, ownerId]);
+  const activeSession = useRef<typeof session | null>(session);
+  const [displaySession, setDisplaySession] = useState(session);
   const [syncStatus, setSyncStatus] = useState<SyncStatus>("idle");
   const [provider, setProvider] = useState<"supabase" | "guest">("guest");
   const providerRef = useRef<"supabase" | "guest">("guest");
@@ -113,6 +132,23 @@ export function useCloudSync(ownerScope: string = "guest") {
   const settingsTimerRef = useRef<NodeJS.Timeout | null>(null);
   const latestSettingsRef = useRef<UserCloudState | null>(null);
 
+  if (displaySession !== session) {
+    setDisplaySession(session);
+    setSyncStatus("idle");
+    setProvider("guest");
+    setLastSyncedAt(undefined);
+    setPendingCount(0);
+    setErrorMessage(undefined);
+    setConflicts([]);
+  }
+
+  useEffect(() => {
+    activeSession.current = session;
+    providerRef.current = "guest";
+    latestSettingsRef.current = null;
+    return () => { activeSession.current = null; };
+  }, [session]);
+
   const updateProvider = useCallback((next: "supabase" | "guest") => {
     providerRef.current = next;
     setProvider(next);
@@ -123,12 +159,14 @@ export function useCloudSync(ownerScope: string = "guest") {
       idbGetMutations(ownerScope),
       idbGetConflicts(ownerScope),
     ]);
+    if (activeSession.current !== session) { return; }
     setPendingCount(mutations.length);
     setConflicts(storedConflicts.filter((conflict) => !conflict.resolved));
-  }, [ownerScope]);
+  }, [ownerScope, session]);
 
   const flushQueue = useCallback(async (currentItems: WorkspaceItem[]): Promise<FlushResult> => {
-    const activeProvider = providerRef.current;
+    if (activeSession.current !== session) { return EMPTY_FLUSH_RESULT; }
+    const activeProvider = ownerScope === "guest" ? "guest" : providerRef.current;
     if (!navigator.onLine || activeProvider !== "supabase") {
       setSyncStatus(activeProvider === "guest" ? "guest" : "offline");
       await refreshLocalSyncState();
@@ -136,9 +174,10 @@ export function useCloudSync(ownerScope: string = "guest") {
     }
 
     setSyncStatus("syncing");
-    const result = await flushMutationQueue(ownerScope, currentItems);
+    const result = await flushMutationQueue(ownerScope, currentItems, session.ownerId);
     await refreshLocalSyncState();
-    if (result.rejectedCount > 0 && result.appliedCount === 0) {
+    if (activeSession.current !== session) { return result; }
+    if (result.rejectedCount > 0) {
       setSyncStatus("error");
       setErrorMessage("일부 변경사항 전송이 거부되었습니다.");
     } else if (result.conflictCount > 0) {
@@ -150,9 +189,14 @@ export function useCloudSync(ownerScope: string = "guest") {
       setErrorMessage(undefined);
     }
     return result;
-  }, [ownerScope, refreshLocalSyncState]);
+  }, [ownerScope, refreshLocalSyncState, session]);
 
   const pullChanges = useCallback(async (currentLocalItems: WorkspaceItem[]): Promise<WorkspaceItem[]> => {
+    if (activeSession.current !== session) { return []; }
+    if (ownerScope === "guest") {
+      setSyncStatus("guest");
+      return currentLocalItems;
+    }
     if (!navigator.onLine) {
       setSyncStatus("offline");
       return currentLocalItems;
@@ -167,7 +211,8 @@ export function useCloudSync(ownerScope: string = "guest") {
       while (hasMore) {
         const params = new URLSearchParams({ limit: "500" });
         if (cursor) params.set("cursor", cursor);
-        const res = await fetch(`/api/sync/changes?${params.toString()}`);
+        const res = await fetch(`/api/sync/changes?${params.toString()}`, { headers: session.headers });
+        if (activeSession.current !== session) { return []; }
         if (res.status === 401) {
           updateProvider("guest");
           setSyncStatus("guest");
@@ -176,6 +221,10 @@ export function useCloudSync(ownerScope: string = "guest") {
         if (!res.ok) throw new Error(`Sync pull failed: HTTP ${res.status}`);
 
         const page = (await res.json()) as SyncChangesResponse;
+        if (activeSession.current !== session) { return []; }
+        if (page.hasMore && (!page.nextCursor || page.nextCursor === cursor)) {
+          throw new Error("이어서 동기화할 위치를 확인하지 못했습니다.");
+        }
         serverItems.push(...(page.changes || []));
         tombstones.push(...(page.tombstones || []));
         hasMore = Boolean(page.hasMore && page.nextCursor && page.nextCursor !== cursor);
@@ -223,7 +272,7 @@ export function useCloudSync(ownerScope: string = "guest") {
         const serverItem = serverMap.get(localItem.id);
         if (!serverItem) {
           mergedMap.set(localItem.id, localItem);
-          if (!pendingIds.has(localItem.id)) {
+          if (!pendingIds.has(localItem.id) && (!isWorkCanvasItem(localItem) || readBoard(localItem))) {
             await queueMutation(ownerScope, localItem.id, "create", undefined, localItem);
             queuedDuringPull = true;
           }
@@ -233,6 +282,12 @@ export function useCloudSync(ownerScope: string = "guest") {
         serverMap.delete(localItem.id);
         const result = mergeItemChanges(localItem, serverItem);
         const itemMutations = pendingByItem.get(localItem.id) ?? [];
+        if (result.hasConflict && result.conflict && !canMergeBoard(localItem, serverItem)) {
+          mergedMap.set(localItem.id, localItem);
+          newConflicts.push(result.conflict);
+          await idbSaveConflict(ownerScope, result.conflict);
+          continue;
+        }
         if (itemMutations.length > 0) {
           const hasPendingCreate = itemMutations.some((mutation) => mutation.operation === "create");
           const baseVersions = itemMutations
@@ -278,26 +333,35 @@ export function useCloudSync(ownerScope: string = "guest") {
         mergedMap.set(serverItem.id, serverItem);
       }
 
+      if (activeSession.current !== session) { return []; }
       const mergedItems = Array.from(mergedMap.values());
       await idbReplaceItems(ownerScope, mergedItems);
+      let flushFailed = false;
       if (queuedDuringPull || pending.length > 0) {
-        await flushQueue(mergedItems);
+        const result = await flushQueue(mergedItems);
+        flushFailed = result.conflictCount > 0 || result.rejectedCount > 0;
       } else {
         await refreshLocalSyncState();
       }
+      if (activeSession.current !== session) { return []; }
       if (newConflicts.length > 0) {
         setConflicts((previous) => mergeByKey(previous, newConflicts, (conflict) => conflict.itemId));
+        setSyncStatus("error");
+        setErrorMessage("다른 기기와 충돌한 변경사항을 확인해 주세요.");
+        return mergedItems;
       }
+      if (flushFailed) { return mergedItems; }
       setSyncStatus("synced");
       setLastSyncedAt(new Date().toISOString());
       setErrorMessage(undefined);
       return mergedItems;
     } catch (error) {
+      if (activeSession.current !== session) { return []; }
       setSyncStatus(navigator.onLine ? "error" : "offline");
       setErrorMessage(error instanceof Error ? error.message : "동기화에 실패했습니다.");
       return currentLocalItems;
     }
-  }, [flushQueue, ownerScope, refreshLocalSyncState, updateProvider]);
+  }, [flushQueue, ownerScope, refreshLocalSyncState, session, updateProvider]);
 
   const recordMutation = useCallback(async (
     itemId: string,
@@ -315,13 +379,20 @@ export function useCloudSync(ownerScope: string = "guest") {
   const fetchUserData = useCallback(async (localState?: UserCloudState): Promise<UserCloudState | null> => {
     const idbItems = await idbGetItems(ownerScope);
     const localItems = (localState?.items || []).map(toWorkspaceItem);
+    if (activeSession.current !== session) { return null; }
     const baseItems = mergeLocalSnapshots(localItems, idbItems);
+    if (!baseItems) {
+      setSyncStatus("error");
+      setErrorMessage("이 기기에 다른 업무의 캔버스가 같은 ID로 저장돼 있습니다. 두 사본을 확인해 주세요.");
+      return localState ?? null;
+    }
     const mergedItems = await pullChanges(baseItems);
+    if (activeSession.current !== session) { return null; }
 
     let cloudSettings: UserCloudState | null = null;
     try {
-      const response = await fetch("/api/user/sync");
-      if (response.ok) {
+      const response = ownerScope === "guest" ? null : await fetch("/api/user/sync", { headers: session.headers });
+      if (response?.ok) {
         const data = (await response.json()) as { state?: UserCloudState | null };
         cloudSettings = data.state ?? null;
       }
@@ -329,6 +400,7 @@ export function useCloudSync(ownerScope: string = "guest") {
       // 설정 동기화 실패는 업무 병합을 막지 않습니다.
     }
 
+    if (activeSession.current !== session) { return null; }
     const mergedSettingsBundle = mergeUserCloudSettings({
       cloud: cloudSettings
         ? {
@@ -353,21 +425,22 @@ export function useCloudSync(ownerScope: string = "guest") {
       dismissedIds: mergedSettingsBundle.dismissedIds,
       ...(mergedSettingsBundle.settings ? { settings: mergedSettingsBundle.settings } : {}),
     };
-  }, [ownerScope, pullChanges]);
+  }, [ownerScope, pullChanges, session]);
 
   const scheduleSettingsSave = useCallback((state: UserCloudState) => {
     latestSettingsRef.current = state;
     if (settingsTimerRef.current) clearTimeout(settingsTimerRef.current);
     settingsTimerRef.current = setTimeout(() => {
       const latest = latestSettingsRef.current;
-      if (!latest) return;
+      if (!latest || activeSession.current !== session || session.scope === "guest") { return; }
       if (!navigator.onLine || providerRef.current !== "supabase") return;
       void fetch("/api/user/sync", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ state: latest }),
+        headers: { "Content-Type": "application/json", ...session.headers },
+        body: JSON.stringify({ state: { ...latest, items: latest.items.filter((item) => !isWorkCanvasItem(item)) } }),
       })
         .then((res) => {
+          if (activeSession.current !== session) { return; }
           if (res.status === 401) {
             updateProvider("guest");
             setSyncStatus("guest");
@@ -379,11 +452,12 @@ export function useCloudSync(ownerScope: string = "guest") {
           }
         })
         .catch(() => {
+          if (activeSession.current !== session) { return; }
           setSyncStatus(navigator.onLine ? "error" : "offline");
           setErrorMessage("사용자 설정 동기화 저장에 실패했습니다.");
         });
     }, 1000);
-  }, [updateProvider]);
+  }, [session, updateProvider]);
 
   const syncUserData = useCallback(async (data: UserCloudState | WorkspaceItem[]) => {
     const state: UserCloudState = Array.isArray(data)
@@ -392,11 +466,34 @@ export function useCloudSync(ownerScope: string = "guest") {
     const nextItems = state.items.map(toWorkspaceItem);
     const previousItems = await idbGetItems(ownerScope);
     const previousMap = new Map(previousItems.map((item) => [item.id, item]));
-    const nextMap = new Map(nextItems.map((item) => [item.id, item]));
+    if (activeSession.current !== session) { return; }
+    const nextMap = new Map<string, WorkspaceItem>();
+    for (const item of nextItems) {
+      const previous = previousMap.get(item.id);
+      const duplicate = nextMap.get(item.id);
+      if ((duplicate && (isWorkCanvasItem(item) || isWorkCanvasItem(duplicate))) ||
+        (previous && !canMergeBoard(previous, item) && hasItemChanged(previous, item))) {
+        setSyncStatus("error");
+        setErrorMessage("캔버스 원본과 저장 대상을 확인해 주세요. 이전 보드는 유지했습니다.");
+        return;
+      }
+      nextMap.set(item.id, item);
+    }
+    for (const previous of previousItems) {
+      if (isWorkCanvasItem(previous) && !nextMap.has(previous.id)) {
+        nextItems.push(previous);
+        nextMap.set(previous.id, previous);
+      }
+    }
+    if (ownerScope === "guest") {
+      await idbReplaceItems(ownerScope, nextItems);
+      return;
+    }
     const pending = await idbGetMutations(ownerScope);
     const pendingIds = new Set(pending.map((mutation) => mutation.itemId));
 
     for (const item of nextItems) {
+      if (isWorkCanvasItem(item) && !readBoard(item)) { continue; }
       const previous = previousMap.get(item.id);
       if (!previous) {
         if (!pendingIds.has(item.id)) await queueMutation(ownerScope, item.id, "create", undefined, item);
@@ -412,15 +509,18 @@ export function useCloudSync(ownerScope: string = "guest") {
 
     await idbReplaceItems(ownerScope, nextItems);
     await refreshLocalSyncState();
+    if (activeSession.current !== session) { return; }
     scheduleSettingsSave(state);
     if (flushTimerRef.current) clearTimeout(flushTimerRef.current);
     flushTimerRef.current = setTimeout(() => void flushQueue(nextItems), 800);
-  }, [flushQueue, ownerScope, refreshLocalSyncState, scheduleSettingsSave]);
+  }, [flushQueue, ownerScope, refreshLocalSyncState, scheduleSettingsSave, session]);
 
   const mergeOnSignIn = useCallback(async (guestItems: WorkspaceItem[]) => {
-    const state = await fetchUserData({ items: guestItems, widgets: [], rules: [], dismissedIds: [] });
+    const excluded = guestCanvasIds(guestItems);
+    const transferable = guestItems.filter((item) => !excluded.has(item.id));
+    const state = await fetchUserData({ items: transferable, widgets: [], rules: [], dismissedIds: [] });
     if (state) void flushQueue(state.items.map(toWorkspaceItem));
-    return (state?.items || guestItems).map(toWorkspaceItem);
+    return (state?.items || transferable).map(toWorkspaceItem);
   }, [fetchUserData, flushQueue]);
 
   const retrySync = useCallback(async (items: WorkspaceItem[] = []) => {
@@ -475,6 +575,7 @@ export function useCloudSync(ownerScope: string = "guest") {
       idbGetMutations(ownerScope),
       idbGetConflicts(ownerScope),
     ]).then(([mutations, storedConflicts]) => {
+      if (activeSession.current !== session) { return; }
       setPendingCount(mutations.length);
       setConflicts(storedConflicts.filter((conflict) => !conflict.resolved));
     });
@@ -484,7 +585,7 @@ export function useCloudSync(ownerScope: string = "guest") {
       if (flushTimerRef.current) clearTimeout(flushTimerRef.current);
       if (settingsTimerRef.current) clearTimeout(settingsTimerRef.current);
     };
-  }, [flushQueue, ownerScope]);
+  }, [flushQueue, ownerScope, session]);
 
   return {
     syncStatus,

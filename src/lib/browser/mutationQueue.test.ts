@@ -1,0 +1,97 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { WorkspaceItem } from "../data/contracts";
+import type { SyncMutation } from "../sync/contracts";
+import { flushMutationQueue } from "./mutationQueue";
+import { idbGetMutations, idbSaveItems, idbSaveConflict, idbRemoveMutations, idbDeleteItems } from "./workspaceDb";
+
+vi.mock("./workspaceDb", () => ({
+  idbGetMutations: vi.fn(), idbSaveItems: vi.fn(), idbSaveConflict: vi.fn(),
+  idbRemoveMutations: vi.fn(), idbDeleteItems: vi.fn(),
+}));
+
+const timestamp = "2026-12-14T00:00:00.000Z";
+const board: WorkspaceItem = {
+  id: "board", source: "manual", sourceRef: "task", title: "같은 제목", content: "", created_at: timestamp,
+  author: { name: "User" }, url: "", version: 1, itemType: "note", privacyScope: "cloud_private",
+  aiPolicy: "disabled", updatedAt: timestamp,
+  attributes: {
+    workCanvas: { schema: 1, taskId: "task", title: "같은 제목", createdAt: timestamp, updatedAt: timestamp,
+      cards: [], events: [], links: [] },
+  },
+};
+const pending: SyncMutation = {
+  mutationId: "first", itemId: board.id, operation: "create", deviceId: "tab", clientCreatedAt: timestamp, payload: board,
+};
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.resetAllMocks();
+});
+
+describe("업무 캔버스 응답 대조", () => {
+  it.each([
+    { ...board, attributes: { workCanvas: null } },
+    { ...board, sourceRef: "other" },
+    { ...board, deletedAt: timestamp },
+    { ...board, attributes: { workCanvas: { ...board.attributes!.workCanvas as object, title: "다른 내용" } } },
+  ])("같은 키의 다른 복사본은 충돌로 보존한다 (%#)", async serverItem => {
+    vi.mocked(idbGetMutations).mockResolvedValue([pending]);
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({
+      results: [{ mutationId: pending.mutationId, status: "duplicate", serverItem }],
+    })));
+    const result = await flushMutationQueue("usr_a", [board]);
+    expect(result.conflictCount).toBe(1);
+    expect(idbSaveConflict).toHaveBeenCalledWith("usr_a", expect.objectContaining({ localItem: board, serverItem }));
+    expect(idbSaveItems).not.toHaveBeenCalled();
+    expect(idbDeleteItems).not.toHaveBeenCalled();
+    expect(idbRemoveMutations).not.toHaveBeenCalled();
+  });
+
+  it("서버가 필드 순서만 바꾼 같은 보드는 중복 등록 성공으로 처리한다", async () => {
+    const original = board.attributes!.workCanvas as Record<string, unknown>;
+    const serverItem = { ...board, attributes: { workCanvas: Object.fromEntries(Object.entries(original).reverse()) } };
+    vi.mocked(idbGetMutations).mockResolvedValue([pending]);
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({
+      results: [{ mutationId: pending.mutationId, status: "duplicate", serverItem }],
+    })));
+    const result = await flushMutationQueue("usr_a", [board]);
+    expect(result.duplicateCount).toBe(1);
+    expect(idbSaveItems).toHaveBeenCalledWith("usr_a", [serverItem]);
+    expect(idbRemoveMutations).toHaveBeenCalledWith("usr_a", ["first"]);
+  });
+
+  it("전송을 시작한 계정을 명시하고 다른 항목 응답을 무시한다", async () => {
+    vi.mocked(idbGetMutations).mockResolvedValue([pending]);
+    const network = vi.fn().mockResolvedValue(Response.json({
+      results: [{ mutationId: pending.mutationId, status: "applied", serverItem: { ...board, id: "elsewhere" } }],
+    }));
+    vi.stubGlobal("fetch", network);
+    const result = await flushMutationQueue("usr_a", [board], "account-a");
+    expect(network.mock.calls[0][1].headers["x-ct-owner"]).toBe("account-a");
+    expect(result.rejectedCount).toBe(1);
+    expect(idbSaveItems).not.toHaveBeenCalled();
+    expect(idbRemoveMutations).not.toHaveBeenCalled();
+  });
+
+  it("손상된 보드의 기존 대기 항목은 보내거나 제거하지 않는다", async () => {
+    vi.mocked(idbGetMutations).mockResolvedValue([{ ...pending, payload: { ...board, attributes: { workCanvas: null } } }]);
+    const network = vi.fn();
+    vi.stubGlobal("fetch", network);
+    const result = await flushMutationQueue("usr_a", [board], "account-a");
+    expect(network).not.toHaveBeenCalled();
+    expect(result.rejectedCount).toBe(1);
+    expect(idbRemoveMutations).not.toHaveBeenCalled();
+  });
+
+  it("기존 업무 항목의 동일 ID 처리를 유지한다", async () => {
+    const task = { ...board, itemType: "task" as const, attributes: {} };
+    const serverItem = { ...task, version: 2 };
+    vi.mocked(idbGetMutations).mockResolvedValue([{ ...pending, payload: task }]);
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({
+      results: [{ mutationId: pending.mutationId, status: "duplicate", serverItem }],
+    })));
+    const result = await flushMutationQueue("usr_a", [task]);
+    expect(result.duplicateCount).toBe(1);
+    expect(idbSaveItems).toHaveBeenCalledWith("usr_a", [serverItem]);
+  });
+});

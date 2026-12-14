@@ -23,6 +23,13 @@ describe("Phase 14-06: 개인정보 및 AI 실행 정책 필터 테스트", () =
     updatedAt: "2026-08-14T00:00:00Z",
   };
 
+  it("excludes a board with an inconsistent policy from indexing and all AI contexts", () => {
+    const invalid = { ...baseItem, attributes: { workCanvas: { schema: 2 } } };
+    expect(canItemBeIndexed(invalid)).toBe(false);
+    expect(canItemBeSentToCloudAi(invalid)).toBe(false);
+    expect(filterItemsByExecutionPolicy([invalid], "local_first").allowed).toEqual([]);
+  });
+
   it("P02: privacyScope가 local_only인 항목은 클라우드 AI 전송에서 제외된다", () => {
     const localOnlyItem: WorkspaceItem = {
       ...baseItem,

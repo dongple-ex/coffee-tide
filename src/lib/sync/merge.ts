@@ -1,4 +1,5 @@
 import type { WorkspaceItem } from "../data/contracts";
+import { isWorkCanvasItem } from "../canvas/workCanvas";
 import type { SyncConflict } from "./contracts";
 
 export interface MergeItemResult {
@@ -35,13 +36,43 @@ export const SYNC_CONFLICT_FIELDS = [
 
 export type SyncConflictField = (typeof SYNC_CONFLICT_FIELDS)[number];
 
+export function guestCanvasIds(items: Partial<WorkspaceItem>[]): Set<string> {
+  const ids = new Set<string>();
+  for (const item of items) {
+    if (!isWorkCanvasItem(item)) { continue; }
+    if (item.id) { ids.add(item.id); }
+    if (item.sourceRef) { ids.add(item.sourceRef); }
+    const board = item.attributes?.workCanvas as { taskId?: unknown; cards?: unknown } | null;
+    if (typeof board?.taskId === "string") { ids.add(board.taskId); }
+    if (Array.isArray(board?.cards)) {
+      for (const card of board.cards) {
+        if (typeof card?.itemId === "string") { ids.add(card.itemId); }
+      }
+    }
+  }
+  return ids;
+}
+
+function sortedJson(value: unknown): string {
+  return JSON.stringify(value, (_, part) => {
+    if (part && typeof part === "object" && !Array.isArray(part)) {
+      return Object.fromEntries(Object.keys(part).sort().map((key) => [key, part[key]]));
+    }
+    return part;
+  });
+}
+
 export function getSyncConflictFields(
   localItem: WorkspaceItem,
   serverItem: WorkspaceItem
 ): SyncConflictField[] {
-  return SYNC_CONFLICT_FIELDS.filter((field) =>
-    JSON.stringify(localItem[field] ?? null) !== JSON.stringify(serverItem[field] ?? null)
-  );
+  const canvas = isWorkCanvasItem(localItem) || isWorkCanvasItem(serverItem);
+  return SYNC_CONFLICT_FIELDS.filter((field) => {
+    if (canvas && field === "attributes") {
+      return sortedJson(localItem.attributes) !== sortedJson(serverItem.attributes);
+    }
+    return JSON.stringify(localItem[field] ?? null) !== JSON.stringify(serverItem[field] ?? null);
+  });
 }
 
 function normalizeText(text?: string): string {
@@ -53,6 +84,7 @@ function normalizeText(text?: string): string {
  */
 export function isDuplicateContent(a: WorkspaceItem, b: WorkspaceItem): boolean {
   if (a.id === b.id) return true;
+  if (isWorkCanvasItem(a) || isWorkCanvasItem(b)) { return false; }
   const titleA = normalizeText(a.title);
   const titleB = normalizeText(b.title);
   const contentA = normalizeText(a.content || a.rawContent);
@@ -123,7 +155,9 @@ export function mergeGuestAndCloudItems(
   const conflicts: SyncConflict[] = [];
   let duplicateCount = 0;
 
+  const excluded = guestCanvasIds(guestItems);
   for (const guestItem of guestItems) {
+    if (excluded.has(guestItem.id)) { continue; }
     const existingCloudItem = cloudItemMap.get(guestItem.id);
 
     if (!existingCloudItem) {

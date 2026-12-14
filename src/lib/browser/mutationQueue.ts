@@ -16,6 +16,8 @@ import {
   idbSetMeta,
 } from "./workspaceDb";
 import { generateId } from "../ids";
+import { isWorkCanvasItem, readBoard } from "../canvas/workCanvas";
+import { getSyncConflictFields } from "../sync/merge";
 
 function generateUUID(): string {
   return generateId("mut");
@@ -98,9 +100,15 @@ export interface FlushResult {
 
 export async function flushMutationQueue(
   ownerScope: string,
-  currentItems: WorkspaceItem[]
+  currentItems: WorkspaceItem[],
+  ownerId?: string
 ): Promise<FlushResult> {
-  const mutations = (await idbGetMutations(ownerScope)).sort((a, b) =>
+  const queued = ownerScope === "guest" ? [] : await idbGetMutations(ownerScope);
+  const mutations = queued.filter((mutation) => {
+    const payload = mutation.payload;
+    if (!payload || !isWorkCanvasItem(payload)) { return true; }
+    return payload.id === mutation.itemId && readBoard(payload as WorkspaceItem) !== null;
+  }).sort((a, b) =>
     a.clientCreatedAt.localeCompare(b.clientCreatedAt)
   );
   if (mutations.length === 0) {
@@ -109,7 +117,7 @@ export async function flushMutationQueue(
       appliedCount: 0,
       duplicateCount: 0,
       conflictCount: 0,
-      rejectedCount: 0,
+      rejectedCount: queued.length,
       conflicts: [],
     };
   }
@@ -120,7 +128,7 @@ export async function flushMutationQueue(
   try {
     const res = await fetch("/api/sync/mutations", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...(ownerId ? { "x-ct-owner": ownerId } : {}) },
       body: JSON.stringify({ mutations }),
     });
 
@@ -134,9 +142,34 @@ export async function flushMutationQueue(
     let appliedCount = 0;
     let duplicateCount = 0;
     let conflictCount = 0;
-    let rejectedCount = 0;
+    let rejectedCount = queued.length - mutations.length;
+    const replies = new Map(data.results.map((result) => [result.mutationId, result]));
 
-    for (const result of data.results) {
+    for (const mutation of mutations) {
+      const result = replies.get(mutation.mutationId);
+      if (!result || (result.serverItem && result.serverItem.id !== mutation.itemId)) {
+        rejectedCount++;
+        continue;
+      }
+      const local = itemsMap.get(mutation.itemId)
+        ?? (mutation.payload && isWorkCanvasItem(mutation.payload) ? mutation.payload as WorkspaceItem : undefined);
+      if (mutation.operation !== "delete" && (result.status === "applied" || result.status === "duplicate") &&
+          ((local && isWorkCanvasItem(local)) || (result.serverItem && isWorkCanvasItem(result.serverItem)))) {
+        if (!result.serverItem || !local) {
+          rejectedCount++;
+          continue;
+        }
+        if (!readBoard(local) || !readBoard(result.serverItem) || getSyncConflictFields(local, result.serverItem).length) {
+          const conflict: SyncConflict = {
+            itemId: mutation.itemId, localItem: local, serverItem: result.serverItem,
+            detectedAt: new Date().toISOString(), resolved: false,
+          };
+          conflictsFound.push(conflict);
+          await idbSaveConflict(ownerScope, conflict);
+          conflictCount++;
+          continue;
+        }
+      }
       if (result.status === "applied" || result.status === "duplicate") {
         appliedIds.push(result.mutationId);
         if (result.status === "applied") appliedCount++;
@@ -154,33 +187,30 @@ export async function flushMutationQueue(
         }
       } else if (result.status === "conflict" && result.serverItem) {
         conflictCount++;
-        const mutation = mutations.find((m) => m.mutationId === result.mutationId);
-        if (mutation) {
-          const localItem = itemsMap.get(mutation.itemId) || {
-            id: mutation.itemId,
-            source: "manual",
-            title: mutation.payload?.title || "",
-            content: mutation.payload?.content || "",
-            created_at: new Date().toISOString(),
-            author: { name: "User" },
-            url: "",
-            version: mutation.baseVersion || 1,
-            itemType: "task",
-            privacyScope: "cloud_private",
-            aiPolicy: "cloud_allowed",
-            updatedAt: new Date().toISOString(),
-          };
+        const localItem = local || {
+          id: mutation.itemId,
+          source: "manual",
+          title: mutation.payload?.title || "",
+          content: mutation.payload?.content || "",
+          created_at: new Date().toISOString(),
+          author: { name: "User" },
+          url: "",
+          version: mutation.baseVersion || 1,
+          itemType: "task",
+          privacyScope: "cloud_private",
+          aiPolicy: "cloud_allowed",
+          updatedAt: new Date().toISOString(),
+        };
 
-          const conflict: SyncConflict = {
-            itemId: mutation.itemId,
-            localItem,
-            serverItem: result.serverItem,
-            detectedAt: new Date().toISOString(),
-            resolved: false,
-          };
-          conflictsFound.push(conflict);
-          await idbSaveConflict(ownerScope, conflict);
-        }
+        const conflict: SyncConflict = {
+          itemId: mutation.itemId,
+          localItem,
+          serverItem: result.serverItem,
+          detectedAt: new Date().toISOString(),
+          resolved: false,
+        };
+        conflictsFound.push(conflict);
+        await idbSaveConflict(ownerScope, conflict);
       } else {
         rejectedCount++;
       }
@@ -212,7 +242,7 @@ export async function flushMutationQueue(
       appliedCount: 0,
       duplicateCount: 0,
       conflictCount: 0,
-      rejectedCount: mutations.length,
+      rejectedCount: queued.length,
       conflicts: [],
     };
   }
