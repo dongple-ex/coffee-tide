@@ -1,6 +1,6 @@
 import "server-only";
 import { after, NextResponse } from "next/server";
-import { requireSupabaseUser } from "../supabase/server";
+import type { SupabaseUserContext } from "../supabase/server";
 import { processRequests } from "./executor";
 import { recoverDocuments } from "./attach";
 import { ensure, WorkError, type Data } from "./protocol";
@@ -51,10 +51,10 @@ function waitingDocuments(data: unknown): string[] {
   return runId && output?.kind === "document" && output.state === "pending" ? [runId] : [];
 }
 
-export async function workRoute<T>(request: Request,
+export async function workRoute<T>(request: Request, session: Promise<SupabaseUserContext>,
   handler: (tx: WorkStore, body: Data, queued: number) => Promise<T>,
   options: { status?: number; process?: boolean; clean?: boolean } = {}) {
-  return withWorkSession(request, async (owner, body) => {
+  return withWorkSession(request, session, async (owner, body) => {
     const { value, board } = await transaction(owner, (tx, limits) => handler(tx, body, limits.queued_count));
     if (options.process) {
       if (pending(value)) { after(() => processRequests(owner)); }
@@ -71,9 +71,10 @@ export async function workRoute<T>(request: Request,
   }, options.status);
 }
 
-export async function withWorkSession(request: Request, handler: (owner: string, data: Data) => Promise<unknown>, status = 200) {
+export async function withWorkSession(request: Request, session: Promise<SupabaseUserContext>,
+  handler: (owner: string, data: Data) => Promise<unknown>, status = 200) {
   try {
-    const auth = await requireSupabaseUser();
+    const auth = await session;
     ensure(auth.ok && request.headers.get("x-ct-owner") === auth.user.id, 401, "SESSION_CHANGED", "계정을 다시 확인해 주세요.");
     ensure(request.headers.get("sec-fetch-site") !== "cross-site", 403, "INVALID_ORIGIN", "같은 앱에서 요청해 주세요.");
     return reply(await handler(auth.user.id, await read(request)), status);

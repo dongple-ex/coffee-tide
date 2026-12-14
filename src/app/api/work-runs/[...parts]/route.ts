@@ -1,4 +1,5 @@
 import { after } from "next/server";
+import { requireSupabaseUser } from "@/lib/supabase/server";
 import { workRoute, withWorkSession } from "@/lib/work/http";
 import { attachDocument, recoverDocuments } from "@/lib/work/attach";
 import { processRequests } from "@/lib/work/executor";
@@ -12,7 +13,7 @@ type Context = { params: Promise<{ parts: string[] }> };
 
 export async function GET(request: Request, { params }: Context) {
   const { parts } = await params;
-  return workRoute(request, (tx, body) => {
+  return workRoute(request, requireSupabaseUser(), (tx, body) => {
     ensure(parts.length === 1, 404, "NOT_FOUND", "실행 경로를 확인해 주세요.");
     exact(body, ["includeBoard"]);
     ensure(body.includeBoard === undefined || body.includeBoard === "1");
@@ -23,10 +24,10 @@ export async function GET(request: Request, { params }: Context) {
 export async function POST(request: Request, { params }: Context) {
   const { parts } = await params;
   if (parts.length === 2 && parts[1] === "attach") {
-    return withWorkSession(request, (owner, body) => attachDocument(owner, id(parts[0]), body));
+    return withWorkSession(request, requireSupabaseUser(), (owner, body) => attachDocument(owner, id(parts[0]), body));
   }
   if (parts.length === 1 && parts[0] === "resume") {
-    return withWorkSession(request, async (owner, body) => {
+    return withWorkSession(request, requireSupabaseUser(), async (owner, body) => {
       exact(body, []);
       const enabled = workEnabled(owner);
       if (enabled) {
@@ -39,7 +40,7 @@ export async function POST(request: Request, { params }: Context) {
       return { enabled };
     });
   }
-  return workRoute<unknown>(request, (tx, body) => {
+  return workRoute<unknown>(request, requireSupabaseUser(), (tx, body) => {
     ensure(parts.length === 2, 404, "NOT_FOUND", "처리 경로를 확인해 주세요.");
     const key = id(parts[0]);
     const action = parts[1];
