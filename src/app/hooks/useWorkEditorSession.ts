@@ -17,6 +17,7 @@ import {
 } from "@/lib/canvas/workDrafts";
 import { loadCanvasDocsFromLS } from "@/lib/ai/canvasAi";
 import type { WorkspaceItem } from "@/lib/data/contracts";
+import { workRequest } from "@/lib/work/client";
 
 export interface WorkEntry {
   target: WorkTarget;
@@ -63,6 +64,7 @@ interface Session {
   composing: boolean;
   busy: boolean;
   pendingAction?: boolean;
+  confirmed?: boolean;
 }
 
 function explain(error: unknown) {
@@ -135,6 +137,7 @@ export function useWorkEditorSession(entry: WorkEntry, bindings: WorkBindings) {
       const changed = server && !isNew && (!card?.document || card.document.id !== target.documentId ||
         !!card.archived !== entry.archived || !documentEqual(card.document, document));
       update({ phase: changed ? "comparison" : "ready", reviewed, links, options, savedAt: drafts[0]?.savedAt,
+        confirmed: !!server && !changed && !isNew && server.item.version === entry.baseVersion,
         latest: changed ? server.item : undefined,
         error: changed ? "서버 카드와 내용이 다릅니다. 두 문서를 비교해 주세요." : cache.error ?? "",
       });
@@ -240,7 +243,7 @@ export function useWorkEditorSession(entry: WorkEntry, bindings: WorkBindings) {
     const saved = card.document;
     const target = action === "split" ? { ...s.target, documentId: saved.id } : s.target;
     update({
-      target, base: saved, baseVersion: result.item.version, pendingAction: false, archived: !!card.archived, error: "",
+      target, base: saved, baseVersion: result.item.version, confirmed: result.state === "applied", pendingAction: false, archived: !!card.archived, error: "",
       ...(latest ? { phase: result.state, document: saved } : {}),
       ...(action === "split" ? { links: [], history: { undo: [], redo: [] }, reviewed: false, options: [] } : {}),
     });
@@ -368,13 +371,62 @@ export function useWorkEditorSession(entry: WorkEntry, bindings: WorkBindings) {
       update({
         document: card.document, base: card.document, baseVersion: item.version, archived: !!card.archived,
         links: remote?.links ?? documentLinks(current.items, card.document.id).links,
-        phase: "ready", pendingAction: false, reviewed: false, history: { undo: [], redo: [] }, error: "", options: [], latest: undefined,
+        phase: "ready", confirmed: !!remote, pendingAction: false, reviewed: false, history: { undo: [], redo: [] }, error: "", options: [], latest: undefined,
       });
       return true;
     } catch (error) {
       update({ error: explain(error) });
       return false;
     } finally { update({ busy: false }); }
+  }
+
+  async function decide(runId: string, body: {
+    decisionId: string; decision: "accept" | "dismiss"; outputRevision: number; expectedBoardVersion?: number; documentHash?: string;
+  }) {
+    const s = model.current;
+    const controller = lifetime.current;
+    if (!controller || s.composing || s.busy || pendingBoard.current || operation.current || !s.base ||
+      !canEdit(s) || !s.confirmed || !documentEqual(s.base, s.document) || !["applied", "ready"].includes(s.phase) ||
+      (body.decision === "accept" && s.reviewed)) {
+      throw new Error("편집과 동기화를 마친 뒤 제안을 확인해 주세요.");
+    }
+    const target = s.target;
+    const previous = live.current.items.find(row => row.id === target.boardItemId) as WorkspaceItem | undefined;
+    if (!previous || previous.version !== s.baseVersion) { throw new Error("최신 문서와 비교해 주세요."); }
+    update({ busy: true });
+    try {
+      const response = await workRequest<{
+        receipt: { taskId: string; boardItemId: string; cardId: string; documentId: string; boardVersion: number;
+          decisionId: string; state: string; beforeHash: string; afterHash: string };
+        board?: WorkspaceItem;
+      }>(target.ownerScope, "/api/work-runs/" + encodeURIComponent(runId) + "/decision",
+        { method: "POST", body, signal: controller.signal });
+      controller.signal.throwIfAborted();
+      const { receipt } = response;
+      if (!receipt || receipt.decisionId !== body.decisionId || receipt.taskId !== target.taskId ||
+          receipt.boardItemId !== target.boardItemId || receipt.cardId !== target.cardId || receipt.documentId !== target.documentId) {
+        throw new Error("요청한 결정과 대상 문서가 다릅니다. 최신 상태를 확인해 주세요.");
+      }
+      if (body.decision === "dismiss") { return; }
+      const item = response.board ?? (await readServerBoard(target, controller.signal))?.item;
+      const card = item && readBoard(item)?.cards.find(row => row.id === target.cardId);
+      if (!item || item.id !== previous.id || item.version !== receipt.boardVersion || receipt.state !== "accepted" ||
+          !card?.document || card.archived || card.document.id !== target.documentId ||
+          receipt.beforeHash !== await documentHash(s.document) || receipt.afterHash !== await documentHash(card.document) ||
+          (live.current.items.find(row => row.id === previous.id) as WorkspaceItem | undefined)?.version !== previous.version ||
+          model.current.localSeq !== s.localSeq || controller.signal.aborted ||
+          !await live.current.acceptServerBoard?.(item)) {
+        throw new WorkComparison("저장된 결정과 최신 문서를 비교해 주세요.", item);
+      }
+      controller.signal.throwIfAborted();
+      live.current.onConfirmed?.(previous, item);
+      live.current.onCacheChange?.(s.base, card.document);
+      update({ base: card.document, document: card.document, baseVersion: item.version, phase: "applied", confirmed: true,
+        history: pushHistory(s.history, s.document, card.document), reviewed: false, error: "" });
+    } catch (error) {
+      if (error instanceof WorkComparison) { report(error); }
+      throw error;
+    } finally { if (!controller.signal.aborted) { update({ busy: false }); } }
   }
 
   async function review() {
@@ -399,7 +451,7 @@ export function useWorkEditorSession(entry: WorkEntry, bindings: WorkBindings) {
   const readOnly = !bindings.enabled || view.phase === "opening" || view.phase === "comparison" ||
     view.options.length > 0 || view.links.length > 1 || view.archived || view.busy || !!view.pendingAction;
   return {
-    view, readOnly, modify, compose, travel, save, review, selectLatest, resume,
+    view, readOnly, modify, compose, travel, save, review, selectLatest, resume, decide,
     keepCard: () => update({ options: [] }),
     warn: (error: string) => update({ error }),
     isDirty: () => model.current.localSeq > model.current.deviceSeq,

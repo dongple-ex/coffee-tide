@@ -3,6 +3,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { workEntry, type WorkEntry } from "@/app/hooks/useWorkEditorSession";
 import type { WorkBindings } from "@/lib/canvas/workCommit";
+import { workList } from "@/lib/work/client";
 import { WorkDocumentEditor } from "./WorkDocumentEditor";
 import { WorkRecovery, GuestBoardPicker } from "./WorkRecovery";
 import type { CanvasDocument } from "@/lib/canvas/types";
@@ -17,6 +18,7 @@ import { UiIcon, type UiIconName } from "../UiIcon";
 import styles from "./WorkCanvasView.module.css";
 
 interface Props extends WorkBindings {
+  pushEndpoint?: string | null;
   initialTaskId: string;
   documents: CanvasDocument[];
   onClose: () => void;
@@ -25,7 +27,7 @@ interface Props extends WorkBindings {
   onWindow?: (next: Window | null) => void;
 }
 
-type Tool = "document" | "link" | "note" | "checklist" | "connect" | "events" | "export" | "recover";
+type Tool = "document" | "source" | "link" | "note" | "checklist" | "connect" | "events" | "export" | "recover";
 const kinds: Record<WorkCard["kind"], [string, UiIconName]> = {
   document: ["업무 문서", "clipboard"], link: ["참고 자료", "link"], note: ["메모", "pencil"],
   task: ["업무", "tasks"], checklist: ["체크리스트", "check"], asset: ["기기 파일", "paperclip"],
@@ -37,6 +39,40 @@ function download(name: string, value: unknown) {
   link.download = name + ".json";
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
+interface SourceChoice { id: string; title: string; revision: number }
+
+function SourceLink({ owner, taskId, boardItemId, onLink }: {
+  owner: string; taskId: string; boardItemId: string; onLink: (row: SourceChoice) => void;
+}) {
+  const [choices, setChoices] = useState<SourceChoice[]>();
+  const [error, setError] = useState("");
+  useEffect(() => {
+    const controller = new AbortController();
+    void workList<SourceChoice>(owner, "/api/work-sources/available", { taskId, boardItemId }, controller.signal).then(rows => {
+      if (!controller.signal.aborted) { setChoices(rows); }
+    }).catch(problem => {
+      if (!controller.signal.aborted) { setError(problem instanceof Error ? problem.message : "자료를 확인할 수 없습니다."); }
+    });
+    return () => controller.abort();
+  }, [owner, taskId, boardItemId]);
+  if (error) { return <span role="alert">{error}</span>; }
+  if (!choices) { return <span role="status">동기화된 자료 확인 중…</span>; }
+  if (!choices.length) { return <span>연결할 수 있는 서버 문서나 메모가 없습니다. 기존 링크와 기기 파일은 전송하지 않습니다.</span>; }
+  return <form onSubmit={event => {
+    event.preventDefault();
+    const id = new FormData(event.currentTarget).get("source");
+    const choice = choices.find(row => row.id === id);
+    if (choice) { onLink(choice); }
+  }}>
+    <select name="source" aria-label="참고할 서버 자료" required defaultValue="">
+      <option value="">서버 자료 선택</option>
+      {choices.map(row => <option key={row.id} value={row.id}>{row.title} · {row.revision}판 · {row.id.slice(-8)}</option>)}
+    </select>
+    <button type="submit" className={styles.primary}>참고 자료 연결</button>
+    <small>바리스타에 보내려면 담당에게 따로 배정해 주세요.</small>
+  </form>;
 }
 
 export function WorkCanvasView(props: Props) {
@@ -191,6 +227,8 @@ export function WorkCanvasView(props: Props) {
               <button type="button" aria-expanded={tool === "document"} onClick={() => choose("document")}><UiIcon name="paperclip" />문서 연결</button>
               <button type="button" aria-expanded={tool === "note"} onClick={() => choose("note")}><UiIcon name="pencil" />메모</button>
               <button type="button" aria-expanded={tool === "checklist"} onClick={() => choose("checklist")}><UiIcon name="tasks" />체크</button>
+              {ownerScope !== "guest" && <button type="button" aria-expanded={tool === "source"} onClick={() => choose("source")}>
+                <UiIcon name="link" />참고 자료</button>}
               <button type="button" aria-expanded={tool === "link"} onClick={() => choose("link")}><UiIcon name="bookmark" />링크</button>
               <button type="button" disabled={cardCount < 2} aria-expanded={tool === "connect"} onClick={() => choose("connect")}><UiIcon name="link" />연결</button>
             </>}
@@ -200,7 +238,13 @@ export function WorkCanvasView(props: Props) {
           </div>
         </div>
         {tool && <div className={styles.toolbox} key={tool}>
-          {tool === "recover" && parent ? <WorkRecovery ownerScope={ownerScope} parent={parent} enabled={editable}
+          {tool === "source" && parent ? <SourceLink owner={ownerScope} taskId={taskId} boardItemId={parent.id}
+            onLink={row => commit(value => {
+              if (value.cards.some(card => card.kind === "link" && card.itemId === row.id && !card.archived)) {
+                throw new Error("이미 연결된 자료입니다.");
+              }
+              return addWorkCard(value, { kind: "link", title: row.title, itemId: row.id });
+            })} /> : tool === "recover" && parent ? <WorkRecovery ownerScope={ownerScope} parent={parent} enabled={editable}
             onOpen={next => { setTool(undefined); setEntry(next); }} /> : tool === "export" ? <>
             {parent && <button type="button" onClick={() => download("coffeeTide-canvas", parent)}>캔버스 JSON 저장</button>}
             {ownerScope === "guest" && <button type="button" onClick={() => {
@@ -258,7 +302,7 @@ export function WorkCanvasView(props: Props) {
               onEdit={card => { setTool(undefined); setEntry(workEntry(ownerScope, parent, card)); }} />}
       </>}
     </dialog>
-    {entry && <WorkDocumentEditor key={entry.sessionEpoch} entry={entry} bindings={props}
+    {entry && <WorkDocumentEditor key={entry.sessionEpoch} entry={entry} bindings={props} pushEndpoint={props.pushEndpoint}
       onWindow={next => props.onWindow?.(next)} onSwitch={setEntry} onGeneral={props.onGeneralEditor}
       onReturn={cardId => { returnTo.current = cardId; setEntry(undefined); }} />}
     </>
@@ -335,7 +379,7 @@ function CardSpace({ board, editable, commit, onLink, onEdit }: {
                 }}><UiIcon name="trash" size={15} /></button>}
               </div>
               <h3>{card.title || "제목 없음"}</h3>
-              <p>{card.document?.content || card.body || (card.asset ? "원본이 저장된 기기에서 확인하세요." : card.url)}</p>
+              <p>{card.document?.content || card.body || (card.asset ? "원본이 저장된 기기에서 확인하세요." : card.itemId ? "연결된 서버 자료" : card.url)}</p>
               {card.document && <button type="button" className={styles.primary} data-document-card={card.id} onClick={() => onEdit(card)}>문서 열기　→</button>}
               {card.kind === "note" && <button type="button" onClick={() => setPreview(card.id)}>메모 보기</button>}
               {card.url && /^https?:\/\//i.test(card.url) && <a href={card.url} target="_blank" rel="noopener noreferrer">원문 열기 ↗</a>}

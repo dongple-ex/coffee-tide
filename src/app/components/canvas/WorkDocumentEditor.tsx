@@ -10,6 +10,8 @@ import type { CanvasDocument, CanvasDocType } from "@/lib/canvas/types";
 import type { WorkspaceItem } from "@/lib/data/contracts";
 import { CanvasWindowPortal } from "./CanvasWindowPortal";
 import { WorkMarkdown } from "./WorkMarkdown";
+import { workList, type WorkRun } from "@/lib/work/client";
+import { WorkBaristaPanel } from "./WorkBaristaPanel";
 import { UiIcon } from "../UiIcon";
 import styles from "./WorkDocumentEditor.module.css";
 
@@ -26,6 +28,7 @@ type Layer = "menu" | "list" | "history" | "archive" | "split" | "compare" | "ge
 interface Position { range: WorkRange; scroll: number; focus: "title" | "body"; }
 interface Props {
   entry: WorkEntry;
+  pushEndpoint?: string | null;
   bindings: WorkBindings;
   onReturn: (cardId: string) => void;
   onSwitch: (entry: WorkEntry) => void;
@@ -45,6 +48,7 @@ export function WorkDocumentEditor(props: Props) {
   const [popup, setPopup] = useState(false);
   const [external, setExternal] = useState<Window | null>(null);
   const [preview, setPreview] = useState(false);
+  const [barista, setBarista] = useState(false);
   const [layer, setLayer] = useState<Layer>();
   const { view } = session;
 
@@ -55,7 +59,7 @@ export function WorkDocumentEditor(props: Props) {
   }, []);
 
   const editor = <EditorSurface {...props} session={session} readPosition={readPosition} rememberPosition={rememberPosition} popup={popup}
-    external={external} move={setPopup} preview={preview} setPreview={setPreview} layer={layer} setLayer={setLayer} />;
+    external={external} move={setPopup} barista={barista} setBarista={setBarista} preview={preview} setPreview={setPreview} layer={layer} setLayer={setLayer} />;
   return <dialog ref={host} aria-label="업무 문서 편집기" className={styles.host} onCancel={e => e.preventDefault()}>
     {popup ? <>
       <div className={styles.return}>
@@ -82,13 +86,15 @@ interface SurfaceProps extends Props {
   external: Window | null;
   move: (popup: boolean) => void;
   preview: boolean;
+  barista: boolean;
+  setBarista: (next: boolean) => void;
   setPreview: (next: boolean) => void;
   layer?: Layer;
   setLayer: (next?: Layer) => void;
 }
 
 function EditorSurface(props: SurfaceProps) {
-  const { session, bindings, popup, external, readPosition, rememberPosition, preview, layer, setLayer, setPreview } = props;
+  const { session, bindings, popup, external, readPosition, rememberPosition, preview, layer, setLayer, setPreview, barista, setBarista } = props;
   const { view, readOnly, modify, travel, compose, save, warn } = session;
   const { document: doc, target, phase, archived } = view;
   const root = useRef<HTMLElement>(null);
@@ -98,6 +104,45 @@ function EditorSurface(props: SurfaceProps) {
   const panel = useRef<HTMLDialogElement>(null);
   const mounted = useRef(false);
   const [selected, setSelected] = useState(0);
+  const [range, setRange] = useState<WorkRange>({ start: 0, end: 0 });
+  const [selectionTop, setSelectionTop] = useState<number>();
+  const [unread, setUnread] = useState(0);
+  const { taskId, boardItemId, cardId, documentId, ownerScope } = target;
+  useEffect(() => {
+    if (!ownerScope || ownerScope === "guest" || !view.confirmed || barista) { return; }
+    const controller = new AbortController();
+    const { signal } = controller;
+    let timer: ReturnType<typeof setTimeout>;
+    let checking = false;
+    async function update() {
+      if (checking || signal.aborted || document.visibilityState === "hidden") { return; }
+      checking = true;
+      clearTimeout(timer);
+      try {
+        const runs = await workList<WorkRun>(ownerScope, "/api/work-runs", { taskId, boardItemId, cardId, documentId, operation: "revise_document" }, signal);
+        signal.throwIfAborted();
+        setUnread(runs.filter(run => run.output?.state === "pending" && !run.output.readAt).length);
+        if (runs.some(run => ["queued", "claimed", "running"].includes(run.status))) {
+          timer = setTimeout(update, 2500);
+        }
+      } catch {
+        if (!signal.aborted) { setUnread(0); }
+      } finally {
+        checking = false;
+      }
+    }
+    void update();
+    window.addEventListener("focus", update);
+    window.addEventListener("online", update);
+    document.addEventListener("visibilitychange", update);
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+      window.removeEventListener("focus", update);
+      window.removeEventListener("online", update);
+      document.removeEventListener("visibilitychange", update);
+    };
+  }, [ownerScope, taskId, boardItemId, cardId, documentId, view.confirmed, barista]);
   const parent = bindings.items.find(row => row.id === target.boardItemId) as WorkspaceItem | undefined;
   const board = parent && readBoard(parent);
   const task = bindings.tasks.find(row => row.id === target.taskId);
@@ -172,7 +217,54 @@ function EditorSurface(props: SurfaceProps) {
       el.style.height = Math.min(12000, el.scrollHeight) + "px";
       el.style.overflowY = el.scrollHeight > 12000 ? "auto" : "hidden";
     }
-  }, [doc.content, preview, popup]);
+  }, [doc.content, preview, popup, barista]);
+
+  useLayoutEffect(() => {
+    const field = body.current;
+    if (!field || !ownWindow) { return; }
+    const changed = () => {
+      if (field.ownerDocument.activeElement !== field || field.value !== textareaText(doc.content)) { return; }
+      const current = rawRange(doc.content, { start: field.selectionStart, end: field.selectionEnd });
+      setRange(previous => previous.start === current.start && previous.end === current.end ? previous : current);
+      if (current.start === current.end || barista || view.composing || field.value.length > 60_000) {
+        setSelectionTop(undefined);
+        return;
+      }
+      const mirror = field.ownerDocument.createElement("div");
+      const css = ownWindow.getComputedStyle(field);
+      Object.assign(mirror.style, {
+        position: "absolute", visibility: "hidden", width: field.clientWidth + "px", font: css.font,
+        lineHeight: css.lineHeight, whiteSpace: "pre-wrap", overflowWrap: "anywhere", letterSpacing: css.letterSpacing,
+      });
+      mirror.textContent = field.value.slice(0, field.selectionStart);
+      const anchor = field.ownerDocument.createElement("span");
+      anchor.textContent = "\u200b";
+      mirror.append(anchor);
+      field.after(mirror);
+      setSelectionTop(Math.max(field.offsetTop - 44, field.offsetTop + anchor.offsetTop - field.scrollTop - 44));
+      mirror.remove();
+    };
+    field.addEventListener("select", changed);
+    field.ownerDocument.addEventListener("selectionchange", changed);
+    ownWindow.addEventListener("resize", changed);
+    return () => {
+      field.removeEventListener("select", changed);
+      field.ownerDocument.removeEventListener("selectionchange", changed);
+      ownWindow.removeEventListener("resize", changed);
+    };
+  }, [doc.content, ownWindow, barista, view.composing, preview]);
+
+  function toggleBarista() {
+    if (session.isComposing() || view.busy) { return; }
+    remember();
+    setSelectionTop(undefined);
+    const field = body.current;
+    if (!barista && field && readPosition().focus === "body") {
+      setRange(rawRange(doc.content, { start: field.selectionStart, end: field.selectionEnd }));
+    } else { setRange({ start: 0, end: 0 }); }
+    setBarista(!barista);
+    if (barista) { ownWindow?.requestAnimationFrame(restore); }
+  }
 
   useEffect(() => {
     if (!popup || !external) { return; }
@@ -205,14 +297,18 @@ function EditorSurface(props: SurfaceProps) {
 
   function key(event: KeyboardEvent) {
     event.stopPropagation();
+    if ((event.target as HTMLElement).closest?.("[data-work-barista]")) { return; }
     if (event.nativeEvent.isComposing || session.isComposing() || event.keyCode === 229) { return; }
     if (event.key === "Escape") {
       event.preventDefault();
       if (layer) { setLayer(); }
+      else if (selectionTop !== undefined) { setSelectionTop(undefined); }
+      else if (barista) { toggleBarista(); }
       return;
     }
     if (!(event.ctrlKey || event.metaKey) || event.altKey || layer) { return; }
     const letter = event.key.toLowerCase();
+    if (letter === "/") { event.preventDefault(); if (!event.repeat) { toggleBarista(); } }
     if (letter === "s") { event.preventDefault(); if (!event.repeat) { void save(); } }
     if (letter === "z" && (event.target === body.current || event.target === title.current)) {
       event.preventDefault();
@@ -263,6 +359,9 @@ function EditorSurface(props: SurfaceProps) {
       <span role="status" data-warning={conflicted || phase === "failed"} className={styles.status} title={time}>
         {["applied", "device"].includes(phase) && <UiIcon name="check" size={15} />}{labels[phase]}
       </span>
+      <button type="button" className={styles.barista} aria-expanded={barista} aria-keyshortcuts="Control+/ Meta+/"
+        disabled={view.busy} onClick={toggleBarista}><span aria-hidden="true">✧</span>바리스타
+        {unread > 0 && view.confirmed && !barista && <span className={styles.unread} aria-label={`미확인 제안 ${unread}건`}>●</span>}</button>
       <button type="button" aria-label="문서 더보기" aria-expanded={layer === "menu"} onClick={() => openLayer("menu")}>•••</button>
     </header>
     {(view.error || shared || archived || view.options.length > 0 || !bindings.enabled || phase === "deferred") &&
@@ -319,8 +418,14 @@ function EditorSurface(props: SurfaceProps) {
               onChange={event => {
                 const field = event.currentTarget;
                 rememberPosition({ range: { start: field.selectionStart, end: field.selectionEnd } });
+                setSelectionTop(undefined);
+                setRange({ start: 0, end: 0 });
                 modify({ ...doc, content: updateTextarea(doc.content, field.value) });
               }} />}
+            {!barista && !layer && !preview && !readOnly && !view.composing && selectionTop !== undefined &&
+              <div className={styles.selection} style={{ top: selectionTop }} onMouseDown={event => event.preventDefault()}>
+                <button type="button" onClick={toggleBarista}><span aria-hidden="true">✧</span>선택 부분 다듬기</button>
+              </div>}
             <footer className={styles.footer}>
               <span>{Array.from(doc.content).length.toLocaleString("ko-KR")}자</span>
               <button type="button" onClick={() => openLayer("history")}><UiIcon name="timer" size={15} />수정 이력</button>
@@ -328,6 +433,14 @@ function EditorSurface(props: SurfaceProps) {
           </article>
         </div>
       </div>
+      {barista && <WorkBaristaPanel pushEndpoint={props.pushEndpoint} target={target} document={doc} baseVersion={view.baseVersion}
+        reviewed={view.reviewed} range={range} onClose={toggleBarista}
+        canSend={!!view.confirmed && !readOnly && !view.composing && ["ready", "applied"].includes(phase) && !!view.base &&
+          documentEqual(view.base, doc) && parent?.version === view.baseVersion}
+        onDecision={async (runId, decision) => {
+          await session.decide(runId, decision);
+          if (decision.decision === "accept") { setRange({ start: 0, end: 0 }); }
+        }} />}
     </div>
     {layer && <dialog key={layer} aria-label={header[layer]} ref={panel} className={styles.panel} data-layer={layer}
       onCancel={event => { event.preventDefault(); if (!session.isComposing()) { setLayer(); } }}>

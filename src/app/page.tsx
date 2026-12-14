@@ -92,6 +92,7 @@ import { resolveWorkspaceOwner, saveBoardSnapshot } from "@/lib/canvas/workspace
 import { isWorkCanvasItem, readBoard, snapshotDocument } from "@/lib/canvas/workCanvas";
 import { documentEqual } from "@/lib/canvas/workEditor";
 import { purgeWorkData } from "@/lib/canvas/workDrafts";
+import { clearWorkPanelSession } from "@/lib/work/client";
 import { purgeWorkspaceDb } from "@/lib/browser/workspaceDb";
 import { getSyncConflictFields } from "@/lib/sync/merge";
 import type { WorkspaceItem } from "@/lib/data/contracts";
@@ -664,6 +665,7 @@ export default function Home() {
 
   // 로컬 스토리지에서 캔버스 문서 로딩
   useLayoutEffect(() => {
+    if (currentWorkspace.current.owner !== documentScope) { clearWorkPanelSession(currentWorkspace.current.owner); }
     currentWorkspace.current = workspaceEpoch;
     setWorkEditing(false);
     setWorkPopup(null);
@@ -4655,6 +4657,7 @@ export default function Home() {
               localStorage.removeItem(manualStorageKey);
               localStorage.removeItem("ct_canvas_documents:" + documentScope);
               sessionStorage.removeItem("ct_work_view:" + documentScope);
+              clearWorkPanelSession(documentScope);
             }
             if (purged.some(row => row.status === "rejected")) {
               window.alert("계정은 삭제됐지만 기기 저장소 일부를 지우지 못했습니다. 열려 있는 다른 창을 닫고 이 사이트의 기기 데이터를 확인해 주세요.");
@@ -4953,6 +4956,7 @@ export default function Home() {
         <WorkCanvasView
           key={documentScope}
           ownerScope={documentScope}
+          pushEndpoint={pushEndpoint}
           initialTaskId={workCanvas.taskId}
           tasks={workflowItems}
           items={manualItems}

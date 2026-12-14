@@ -1,0 +1,68 @@
+import "server-only";
+import { after, NextResponse } from "next/server";
+import { requireSupabaseUser } from "../supabase/server";
+import { processRequests } from "./executor";
+import { ensure, WorkError, type Data } from "./protocol";
+import { WorkProviderError } from "./provider";
+import { purgeExpired } from "./runs";
+import { transaction, type WorkStore } from "./store";
+
+function reply(data: unknown, status = 200) {
+  return NextResponse.json(data, { status, headers: { "Cache-Control": "private, no-store" } });
+}
+
+async function read(request: Request): Promise<Data> {
+  const query = new URL(request.url).searchParams;
+  if (request.method === "GET") {
+    ensure([...query.keys()].every(key => query.getAll(key).length === 1), 400, "INVALID_QUERY", "조회 조건이 중복되었습니다.");
+    return Object.fromEntries(query);
+  }
+  ensure(!query.size && request.headers.get("content-type")?.split(";")[0] === "application/json",
+    400, "INVALID_BODY", "JSON으로 요청해 주세요.");
+  const limit = 65_536;
+  ensure(Number(request.headers.get("content-length") ?? "0") <= limit, 413, "INPUT_TOO_LARGE", "요청 크기를 줄여 주세요.");
+  const packed = await request.text();
+  ensure(Buffer.byteLength(packed) <= limit, 413, "INPUT_TOO_LARGE", "요청 크기를 줄여 주세요.");
+  let body;
+  try { body = JSON.parse(packed); }
+  catch { throw new WorkError(400, "INVALID_BODY", "요청 형식을 확인해 주세요."); }
+  ensure(body && typeof body === "object" && !Array.isArray(body));
+  return body;
+}
+
+function pending(data: unknown): boolean {
+  if (!data || typeof data !== "object") { return false; }
+  if ("items" in data && Array.isArray(data.items)) { return data.items.some(pending); }
+  return "status" in data && ["queued", "claimed", "running"].includes(String(data.status));
+}
+
+export async function workRoute<T>(request: Request,
+  handler: (tx: WorkStore, body: Data, queued: number) => Promise<T>,
+  options: { status?: number; process?: boolean; clean?: boolean } = {}) {
+  try {
+    const auth = await requireSupabaseUser();
+    ensure(auth.ok && request.headers.get("x-ct-owner") === auth.user.id, 401, "SESSION_CHANGED", "계정을 다시 확인해 주세요.");
+    ensure(request.headers.get("sec-fetch-site") !== "cross-site", 403, "INVALID_ORIGIN", "같은 앱에서 요청해 주세요.");
+    const owner = auth.user.id;
+    const body = await read(request);
+    const { value, board } = await transaction(owner, (tx, limits) => handler(tx, body, limits.queued_count));
+    if (options.process && pending(value)) { after(() => processRequests(owner)); }
+    if (options.clean) {
+      after(async () => {
+        try { await transaction(owner, purgeExpired); }
+        catch (error) { console.warn("[work] retention", error instanceof WorkError ? error.code : "UNAVAILABLE"); }
+      });
+    }
+    return reply(board ? { ...value, board } : value, options.status);
+  } catch (error) {
+    if (error instanceof WorkError) {
+      return reply({ error: error.message, code: error.code, retryable: error.retryable }, error.status);
+    }
+    if (error instanceof WorkProviderError) {
+      const status = error.code === "INPUT_TOO_LARGE" ? 413 : error.code === "INVALID_INPUT" ? 422 : 503;
+      return reply({ error: error.message, code: error.code, retryable: status === 503 }, status);
+    }
+    console.warn("[work] request failed", error instanceof Error ? error.name : "UNAVAILABLE");
+    return reply({ error: "업무 정보를 확인할 수 없습니다. 잠시 후 다시 시도해 주세요.", code: "UNAVAILABLE", retryable: true }, 503);
+  }
+}
