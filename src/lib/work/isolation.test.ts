@@ -144,3 +144,43 @@ describe("업무와 일반 대화의 입력 분리", () => {
     }
   });
 });
+
+describe("확정 결정과 작성·검토 갈래 분리", () => {
+  it.each([200, 503])("작성·검토용 기억과 부모 초안을 대화·대체 답변·터미널에 전달하지 않는다 (HTTP %i)", async code => {
+    const decisions = [{ id: "WORK_DECISION_ID", revision: 1, text: "WORK_DECISION" }];
+    const summary = { id: "WORK_SUMMARY_ID", revision: 3, text: "WORK_SUMMARY" };
+    const parent = { id: "WORK_PARENT_ID", revision: 1, text: "WORK_PARENT" };
+    const common = { prompt: work.prompt, references: work.references, decisions, memory: work.memory, history: work.history };
+    await prepareWorkInput({ ...common, operation: "create_document", summary }).send();
+    await prepareWorkInput({ ...common, operation: "review", parent }).send();
+    expect(userPayload(0)).toEqual({ prompt: work.prompt, decisions: [decisions[0].text], references: [work.references[0].text], summary: summary.text });
+    expect(userPayload(1)).toEqual({ prompt: work.prompt, parent: parent.text, decisions: [{ id: "D1", text: decisions[0].text }],
+      references: [{ id: "R1", text: work.references[0].text }] });
+    expect(calls[0].body).not.toMatch(/WORK_PARENT|WORK_MEMORY|_ID|TALK_|OTHER_TASK/);
+    expect(calls[1].body).not.toMatch(/WORK_SUMMARY|WORK_MEMORY|_ID|TALK_|OTHER_TASK/);
+    status = code;
+    const warnings = vi.spyOn(console, "warn").mockImplementation(() => {});
+    if (code === 503) {
+      await expect(prepareWorkInput({ ...common, operation: "review", parent }).send()).rejects.toMatchObject({ code: "PROVIDER_UNKNOWN" });
+    }
+    for (const path of [copilot.generateCopilotReply, desktop.askTerminalAi, browser.runChromeCanaryPrompt,
+      conversation.conversationFallback, rules.copilotBriefing, knowledge.searchKnowledge, gemini.askCopilot]) {
+      expect(path).not.toHaveBeenCalled();
+    }
+    const sent = calls.length;
+    const response = await POST(new NextRequest("https://example.invalid/api/copilot", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...talk, explicitMode: "talk", conversationEnabled: true, items: [otherTask],
+        memory: work.memory, decisions, parent, summary }),
+    }));
+    expect(response.status).toBe(200);
+    const reply = await response.json();
+    expect(reply).toMatchObject({ mode: "social", ai_fallback: code === 503 });
+    expect(userPayload(sent)).toEqual({ ...talk, work: [], companion: "" });
+    const cli = desktop.buildTerminalAiPrompt(talk.question, { aiProvider: "codex_cli" }, talk.history, "talk");
+    await desktop.askTerminalAi("codex_cli", cli);
+    expect(calls.slice(sent).map(call => call.channel)).toEqual(["kanana", "cli"]);
+    expect(JSON.stringify([calls.slice(sent), reply, warnings.mock.calls, vi.mocked(conversation.conversationFallback).mock.calls]))
+      .not.toMatch(/WORK_|OTHER_TASK/);
+  });
+});

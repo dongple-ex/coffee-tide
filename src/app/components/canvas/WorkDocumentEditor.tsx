@@ -10,7 +10,7 @@ import type { CanvasDocument, CanvasDocType } from "@/lib/canvas/types";
 import type { WorkspaceItem } from "@/lib/data/contracts";
 import { CanvasWindowPortal } from "./CanvasWindowPortal";
 import { WorkMarkdown } from "./WorkMarkdown";
-import { workList, type WorkRun } from "@/lib/work/client";
+import { workList, workRequest, type WorkRun } from "@/lib/work/client";
 import { WorkBaristaPanel } from "./WorkBaristaPanel";
 import { UiIcon } from "../UiIcon";
 import styles from "./WorkDocumentEditor.module.css";
@@ -108,8 +108,22 @@ function EditorSurface(props: SurfaceProps) {
   const [selected, setSelected] = useState(0);
   const [range, setRange] = useState<WorkRange>({ start: 0, end: 0 });
   const [selectionTop, setSelectionTop] = useState<number>();
+  const [memoryOwner, setMemoryOwner] = useState<string>();
+  const [initialMemory, setInitialMemory] = useState(false);
   const [unread, setUnread] = useState(0);
   const { taskId, boardItemId, cardId, documentId, ownerScope } = target;
+  useEffect(() => {
+    if (!ownerScope || ownerScope === "guest" || !view.confirmed) { return; }
+    const controller = new AbortController();
+    const query = new URLSearchParams({ taskId, boardItemId, limit: "1" });
+    void workRequest<{ memoryEnabled: boolean }>(ownerScope, "/api/work-agents?" + query, { signal: controller.signal })
+      .then(result => {
+        if (!controller.signal.aborted) { setMemoryOwner(result.memoryEnabled ? ownerScope : undefined); }
+      }).catch(() => {
+        if (!controller.signal.aborted) { console.warn("[work] memory settings unavailable"); }
+      });
+    return () => controller.abort();
+  }, [ownerScope, taskId, boardItemId, view.confirmed]);
   useEffect(() => {
     if (!ownerScope || ownerScope === "guest" || !view.confirmed || barista) { return; }
     const controller = new AbortController();
@@ -265,7 +279,7 @@ function EditorSurface(props: SurfaceProps) {
       setRange(rawRange(doc.content, { start: field.selectionStart, end: field.selectionEnd }));
     } else { setRange({ start: 0, end: 0 }); }
     setBarista(!barista);
-    if (barista) { ownWindow?.requestAnimationFrame(restore); }
+    if (barista) { setInitialMemory(false); ownWindow?.requestAnimationFrame(restore); }
   }
 
   useEffect(() => {
@@ -427,6 +441,8 @@ function EditorSurface(props: SurfaceProps) {
             {!barista && !layer && !preview && !readOnly && !view.composing && selectionTop !== undefined &&
               <div className={styles.selection} style={{ top: selectionTop }} onMouseDown={event => event.preventDefault()}>
                 <button type="button" onClick={toggleBarista}><span aria-hidden="true">✧</span>선택 부분 다듬기</button>
+                {memoryOwner && memoryOwner === ownerScope &&
+                  <button type="button" onClick={() => { setInitialMemory(true); toggleBarista(); }}>기억하기</button>}
               </div>}
             <footer className={styles.footer}>
               <span>{Array.from(doc.content).length.toLocaleString("ko-KR")}자</span>
@@ -435,7 +451,7 @@ function EditorSurface(props: SurfaceProps) {
           </article>
         </div>
       </div>
-      {barista && <WorkBaristaPanel pushEndpoint={props.pushEndpoint} target={target} document={doc} baseVersion={view.baseVersion}
+      {barista && <WorkBaristaPanel initialMemory={initialMemory} pushEndpoint={props.pushEndpoint} target={target} document={doc} baseVersion={view.baseVersion}
         reviewed={view.reviewed} range={range} onClose={toggleBarista}
         canSend={!!view.confirmed && !readOnly && !view.composing && ["ready", "applied"].includes(phase) && !!view.base &&
           documentEqual(view.base, doc) && parent?.version === view.baseVersion}

@@ -1,7 +1,8 @@
 import "server-only";
 import { addWorkCard, assertBoardSize, withBoard } from "../canvas/workCanvas";
 import type { WorkspaceItem } from "../data/contracts";
-import { scopeInput, taskBoard } from "./access";
+import { taskBoard } from "./access";
+import { scopeInput } from "./context";
 import { ensure, exact, fingerprint, found, integer, requireEnabled, revisionMatches, WorkError, type Data } from "./protocol";
 import type { Output, Run } from "./records";
 import { available, transaction, type WorkStore } from "./store";
@@ -40,6 +41,7 @@ async function attach(tx: WorkStore, runId: string, input?: Data, issue?: string
     ensure(["pending", "attached", "needs_review"].includes(String(input.expectedStatus)));
   }
   const run = found(await tx.one("work_agent_runs", { run_id: runId }));
+  ensure(run.operation !== "review", 422, "READ_ONLY_RESULT", "검토 의견은 문서를 변경할 수 없습니다.");
   ensure(run.status === "succeeded" && run.operation === "create_document" && run.scope.operation === run.operation,
     409, "NOT_DOCUMENT", "완료된 새 초안만 원래 업무에 연결할 수 있습니다.");
   const output = found(await tx.one("work_agent_outputs", { run_id: runId }));

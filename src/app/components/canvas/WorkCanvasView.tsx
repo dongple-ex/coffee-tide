@@ -314,7 +314,7 @@ export function WorkCanvasView(props: Props) {
               onEdit={card => { setTool(undefined); setLinkedRun(undefined); setEntry(workEntry(ownerScope, parent, card)); }} />}
         {mounted && !entry && valid && parent && task && editable && <WorkDraftComposer key={"draft:" + parent.id}
           owner={ownerScope} taskId={taskId} boardItemId={parent.id} version={parent.version}
-          pushEndpoint={props.pushEndpoint} initialRunId={linkedRun?.boardItemId === parent.id && linkedRun.operation === "create_document" ? linkedRun.runId : undefined}
+          pushEndpoint={props.pushEndpoint} initialRunId={linkedRun?.boardItemId === parent.id && (linkedRun.operation === "create_document" || linkedRun.operation === "review") ? linkedRun.runId : undefined}
           onBoard={async item => {
             if (item.id !== parent.id || readBoard(item)?.taskId !== taskId || item.version < parent.version ||
                 !await props.acceptServerBoard?.(item)) { return false; }

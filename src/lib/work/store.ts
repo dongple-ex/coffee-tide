@@ -92,6 +92,9 @@ export class WorkStore {
     const row = { ...value } as Data;
     for (const key of ["user_id", "updated_at", "created_at"]) { delete row[key]; }
     if (table === "work_input_grants" || table === "work_request_receipts") { delete row.task_id; }
+    if (table === "work_agent_runs") {
+      for (const key of ["parent_run_id", "parent_output_revision", "memory_refs"]) { delete row[key]; }
+    }
     this.changes.push({ table, op: "put", row });
   }
 

@@ -259,3 +259,118 @@ describe("업무용 카나나 실행기", () => {
     expect(requestCount).toBe(2);
   });
 });
+
+const decision = { id: "decision-id", revision: 7, text: "확인한 결정" };
+const summary = { id: "summary-id", revision: 2, text: "같은 갈래만의 요약" };
+const parent = { id: "parent-id", revision: 1, text: "편집 전 승인한 초안" };
+const review = () => ({ operation: "review" as const, prompt: "검토 요청", parent: { ...parent },
+  decisions: [{ ...decision }], references: input().references });
+const structured = (evidenceIds: string[]) => JSON.stringify({
+  findings: [{ text: "날짜를 확인했습니다.", evidenceIds }], insufficient_evidence: false,
+});
+function modelReply(content: string) {
+  respond = () => Response.json({ choices: [{ finish_reason: "stop", message: { role: "assistant", content } }] });
+}
+
+describe("업무 결정·요약과 검토 대상", () => {
+  it("선택 수정에서 요청, 선택, 결정, 발췌, 요약 순서와 승인 개정만 고정한다", async () => {
+    const request = { ...input(), decisions: [{ ...decision }], summary: { ...summary }, memory: "보충 금지" };
+    const { delivery, send } = prepareWorkInput(request);
+    request.decisions[0].text = "후속 변경";
+    request.summary.text = "후속 변경";
+    await send();
+    const message = JSON.parse(wire).messages[1].content;
+    expect(message).toBe(JSON.stringify({ prompt: request.prompt, selection: request.selection,
+      decisions: [decision.text], references: request.references.map(r => r.text).reverse(), summary: summary.text }));
+    expect(wire).not.toMatch(/decision-id|summary-id|후속 변경|보충 금지/);
+    expect(delivery.bytes).toBe(Buffer.byteLength(wire));
+    expect(delivery.decisions).toEqual([{ id: decision.id, revision: decision.revision, truncated: false }]);
+    expect(delivery.summary).toEqual({ id: summary.id, revision: summary.revision, truncated: false });
+    expect(Object.isFrozen(delivery.decisions) && Object.isFrozen(delivery.summary)).toBe(true);
+    expect(JSON.stringify(delivery)).not.toMatch(/같은 갈래|확인한 결정/);
+  });
+
+  it("결정 10개, 참고 자료 8개와 개별 기억 2000자 한도는 서로 독립적이다", async () => {
+    vi.stubEnv("KANANA_MAX_INPUT_BYTES", "16000");
+    const request = { operation: "create_document" as const, prompt: "안내문",
+      decisions: Array.from({ length: 10 }, (_, i) => ({ ...decision, id: "d" + i })),
+      references: Array.from({ length: 8 }, (_, i) => ({ ...decision, id: "r" + i })),
+      summary: { ...summary, text: "가".repeat(2000) } };
+    request.decisions[0].text = "📦".repeat(2000);
+    const approved = prepareWorkInput(request);
+    expect(approved.delivery.decisions).toHaveLength(10);
+    expect(approved.delivery.references).toHaveLength(8);
+    expect(approved.delivery.bytes).toBeLessThanOrEqual(16000);
+    for (const patch of [
+      { decisions: [...request.decisions, decision] },
+      { references: [...request.references, decision] },
+      { summary: { ...summary, text: request.summary.text + "!" } },
+      { decisions: [{ ...decision, text: "가".repeat(2001) }] },
+    ]) {
+      expect(() => prepareWorkInput({ ...request, ...patch })).toThrow(expect.objectContaining({ code: "INPUT_TOO_LARGE" }));
+    }
+    vi.stubEnv("KANANA_MAX_INPUT_BYTES", "6000");
+    expect(() => prepareWorkInput(request)).toThrow(expect.objectContaining({ code: "INPUT_TOO_LARGE" }));
+    expect(requestCount).toBe(0);
+    await approved.send();
+    expect(Buffer.byteLength(wire)).toBe(approved.delivery.bytes);
+  });
+
+  it("검토에는 고정한 결과와 허용한 결정·발췌만 보내고 인용 번호를 해당 ID로 복원한다", async () => {
+    const request = { ...review(), memory: "이전 대화", history: ["일반 대화"], card: "편집한 새 카드" };
+    const { delivery, send } = prepareWorkInput(request);
+    request.parent.text = "다른 결과";
+    request.decisions[0].id = "새 결정";
+    modelReply(structured(["R2", "D1"]));
+    await expect(send()).resolves.toBe(structured(["원본B", decision.id]));
+    expect(delivery.parent).toEqual({ id: parent.id, revision: parent.revision, truncated: false });
+    expect(delivery.selectionBytes).toBe(0);
+    expect(delivery.bytes).toBe(Buffer.byteLength(wire));
+    expect(wire).not.toMatch(/parent-id|decision-id|새 결정|원본A|원본B|편집한 새 카드|다른 결과|이전 대화|일반 대화/);
+    expect(JSON.parse(wire).messages[1].content).toBe(JSON.stringify({
+      prompt: request.prompt, parent: parent.text, decisions: [{ id: "D1", text: decision.text }],
+      references: [{ id: "R1", text: request.references[1].text }, { id: "R2", text: request.references[0].text }],
+    }));
+    await expect(send()).rejects.toMatchObject({ code: "ALREADY_SENT" });
+    expect(requestCount).toBe(1);
+  });
+
+  it("검토의 자유문 응답과 근거 없는 의견을 근거 불충분으로 남긴다", async () => {
+    const request = { ...review(), decisions: [], references: [] };
+    modelReply("원문의 날짜를 확인하세요.");
+    const result = JSON.parse(await prepareWorkInput(request).send());
+    expect(result).toEqual({ findings: [{ text: "원문의 날짜를 확인하세요.", evidenceIds: [] }], insufficient_evidence: true });
+    expect(JSON.parse(JSON.parse(wire).messages[1].content)).toEqual({ prompt: request.prompt, parent: parent.text, references: [] });
+    modelReply(structured([]));
+    expect(JSON.parse(await prepareWorkInput(request).send()).insufficient_evidence).toBe(true);
+  });
+
+  it("다른 결과, 비공개 요약, 문서 선택, 잘못된 개정과 중복 기억은 전송 전에 차단한다", () => {
+    for (const patch of [
+      { parent: undefined }, { parent: { ...parent, text: "" } }, { parent: { ...parent, revision: 0 } },
+      { summary }, { origin: {} }, { target: {} }, { selection: "다른 구간" },
+      { decisions: [decision, decision] }, { decisions: null }, { decisions: [null] },
+      { decisions: [{ ...decision, id: "" }] }, { decisions: [{ ...decision, text: " " }] },
+    ]) {
+      expect(() => prepareWorkInput({ ...review(), ...patch } as WorkInput)).toThrow(expect.objectContaining({ code: "INVALID_INPUT" }));
+    }
+    for (const patch of [{ parent }, { summary: [summary] }, { summary: null }, { summary: decision, decisions: [decision] }]) {
+      expect(() => prepareWorkInput({ ...input(), ...patch } as WorkInput)).toThrow(expect.objectContaining({ code: "INVALID_INPUT" }));
+    }
+    expect(requestCount).toBe(0);
+  });
+
+  it("위조한 근거, 허용되지 않은 필드와 깨진 JSON을 평문으로 바꿔 저장하지 않는다", async () => {
+    for (const reply of [
+      structured(["R3"]), structured(["D9"]), structured([decision.id]), structured(["R1", "R1"]),
+      JSON.stringify({ ...JSON.parse(structured(["D1"])), state: "confirmed" }),
+      '{"findings":', '{"findings":[{"text":"의견","evidenceIds":[3]}],"insufficient_evidence":false}',
+    ]) {
+      modelReply(reply);
+      const { send } = prepareWorkInput(review());
+      await expect(send()).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
+      await expect(send()).rejects.toMatchObject({ code: "ALREADY_SENT" });
+    }
+    expect(requestCount).toBe(7);
+  });
+});

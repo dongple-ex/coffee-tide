@@ -9,7 +9,8 @@ export class WorkRequestError extends Error {
 }
 
 export async function workRequest<T>(owner: string, path: string, options: {
-  method?: "POST" | "GET" | "PUT"; body?: unknown; signal?: AbortSignal;
+  method?: "POST" | "GET" | "PUT" | "DELETE"; body?: unknown; signal?: AbortSignal;
+  headers?: { "If-Match": string; "Idempotency-Key": string };
 } = {}): Promise<T> {
   if (!owner.trim() || owner === "guest" || !/^\/api\/work-[a-z-]+(?:[/?]|$)/.test(path)) {
     throw new WorkRequestError(403, "WORK_DISABLED", "로그인 후 업무 바리스타 연결을 확인해 주세요.", false);
@@ -19,7 +20,7 @@ export async function workRequest<T>(owner: string, path: string, options: {
   try {
     response = await fetch(path, {
       method, signal, cache: "no-store", credentials: "same-origin", redirect: "error",
-      headers: { "x-ct-owner": owner, ...(body !== undefined ? { "Content-Type": "application/json" } : {}) },
+      headers: { ...options.headers, "x-ct-owner": owner, ...(body !== undefined ? { "Content-Type": "application/json" } : {}) },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch (error) {
@@ -41,7 +42,16 @@ export async function workRequest<T>(owner: string, path: string, options: {
   return data as T;
 }
 
+export interface RevisionRef { id: string; revision: number }
 export interface WorkBinding {
+  name?: string;
+  role?: "writer" | "reviewer";
+  memoryEnabled?: boolean;
+  hasMemories?: boolean;
+  permissions?: string[];
+  status?: string;
+  bindingStatus?: string;
+  sourceRefs?: RevisionRef[];
   agentId: string;
   agentRevision: number;
   bindingRevision: number;
@@ -73,17 +83,22 @@ export interface WorkRun {
   reason?: string;
   createdAt: string;
   cancelRequestedAt?: string | null;
+  parentRunId?: string;
+  parentOutputRevision?: number;
   receipt?: WorkReceipt;
   target?: WorkRange & { cardId: string; documentId: string; documentHash: string; selectionHash: string };
   delivery?: {
     provider: string; model: string; bytes: number; selectionBytes: number;
+    decisions?: RevisionRef[]; summary?: RevisionRef; parent?: RevisionRef;
     references: { id: string; revision: number; truncated: boolean }[];
   } | null;
   fallback: boolean;
   board?: import("../data/contracts").WorkspaceItem;
   output?: {
     cardId?: string; documentId?: string; boardVersion?: number; reason?: string;
-    kind: "proposal" | "document"; revision: number; state: string; provider: string; body?: string; readAt?: string;
+    kind: "proposal" | "document" | "review";
+    findings?: { text: string; evidenceIds: string[] }[]; insufficient_evidence?: boolean; sameModel?: boolean; citedIds?: string[];
+    revision: number; state: string; provider: string; body?: string; readAt?: string;
     expiresAt: string; evidence: SourceRange[]; decisionId?: string;
   };
 }
@@ -136,9 +151,9 @@ export function clearWorkPanelSession(owner: string) {
   }
 }
 
-export function requestIdentity(pending: PanelDraft["pending"], signature: string, promptHash: string) {
+export function requestIdentity(pending: PanelDraft["pending"], signature: string, promptHash: string, threadId?: string) {
   if (pending?.signature === signature && pending.promptHash === promptHash) { return pending; }
-  return { requestId: generateId("request"), threadId: generateId("thread"), signature, promptHash };
+  return { requestId: generateId("request"), threadId: threadId ?? generateId("thread"), signature, promptHash };
 }
 
 export function decisionIdentity(decision: PanelDraft["decision"], runId: string, revision: number, action: "accept" | "dismiss") {

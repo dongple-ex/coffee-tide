@@ -9,6 +9,9 @@ import {
   selectionPayload, targetsDocument, workHash, workList, workRequest, WorkRequestError,
   type PanelDraft, type WorkBinding, type WorkExcerpt, type WorkReceipt, type WorkRun, type WorkSource, type WorkSourceText,
 } from "@/lib/work/client";
+import { checkChoices, noMemory, type MemoryChoice } from "@/lib/work/memoryClient";
+import { WorkMemoryCandidate, WorkMemoryInput, WorkMemoryPanel } from "./WorkMemory";
+import { WorkMemoryAgents } from "./WorkMemoryAgents";
 import { UiIcon } from "../UiIcon";
 import styles from "./WorkBaristaPanel.module.css";
 
@@ -20,6 +23,7 @@ interface Props {
   reviewed: boolean;
   canSend: boolean;
   onClose: () => void;
+  initialMemory?: boolean;
   pushEndpoint?: string | null;
   onSubmitted?: () => void;
   onDecision: (runId: string, body: {
@@ -43,9 +47,11 @@ export function WorkBaristaPanel(props: Props) {
   return <Panel key={panelKey(props.target)} {...props} />;
 }
 
-function Panel({ target, pushEndpoint, document: doc, baseVersion, range, reviewed, canSend, onClose, onDecision, onSubmitted }: Props) {
+function Panel({ target, initialMemory, pushEndpoint, document: doc, baseVersion, range, reviewed, canSend, onClose, onDecision, onSubmitted }: Props) {
   const { ownerScope: owner, taskId, boardItemId, cardId, documentId } = target;
   const key = panelKey(target);
+  const task = { owner, taskId, boardItemId };
+  const [memory, setMemory] = useState<MemoryChoice>(noMemory);
   const guest = !owner || owner === "guest";
   const root = useRef<HTMLDialogElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
@@ -56,7 +62,7 @@ function Panel({ target, pushEndpoint, document: doc, baseVersion, range, review
   const [busy, setBusy] = useState(false);
   const [alert, setAlert] = useState("");
   const [notice, setNotice] = useState("");
-  const [tab, setTab] = useState<"proposal" | "jobs">("proposal");
+  const [tab, setTab] = useState<"proposal" | "jobs" | "memory" | "agents">(initialMemory ? "memory" : "proposal");
   const [binding, setBinding] = useState<WorkBinding>();
   const [sources, setSources] = useState<WorkSource[]>([]);
   const [assigning, setAssigning] = useState<string[]>();
@@ -77,6 +83,7 @@ function Panel({ target, pushEndpoint, document: doc, baseVersion, range, review
   if (scope.range.start !== range.start || scope.range.end !== range.end || scope.baseVersion !== baseVersion ||
     scope.canSend !== canSend || scope.reviewed !== reviewed || !documentEqual(scope.doc, doc)) {
     setScope({ doc, range, baseVersion, canSend, reviewed });
+    setMemory(noMemory);
     setOrigin(undefined);
     setOffset(-1);
     setConfirmed(false);
@@ -87,7 +94,9 @@ function Panel({ target, pushEndpoint, document: doc, baseVersion, range, review
   const selected = safeRange(doc.content, range) ? doc.content.slice(range.start, range.end) : "";
   const selectionBytes = byteLength(selected);
   const promptBytes = byteLength(draft.prompt);
-  const canRequest = binding?.available && canSend && !reviewed && doc.id === documentId && selected.trim() && selectionBytes <= 3000;
+  const excerptLimit = binding?.memoryEnabled ? 8 : 5;
+  const permitted = !binding?.permissions || binding.permissions.includes("suggest");
+  const canRequest = binding?.available && permitted && canSend && !reviewed && doc.id === documentId && selected.trim() && selectionBytes <= 3000;
   const matches = origin ? originMatches(origin, selected) : [];
   const assigned = sources.filter(row => row.allowed && row.assigned && binding?.sourceIds.includes(row.id));
   const choices = [...sources, ...(binding?.sourceIds ?? []).filter(id => !sources.some(row => row.id === id)).map(id => ({
@@ -109,6 +118,7 @@ function Panel({ target, pushEndpoint, document: doc, baseVersion, range, review
   }
 
   function resetApproval() {
+    setMemory(noMemory);
     setOrigin(undefined); setOffset(-1); setReference(undefined); setExcerptRange(undefined);
     setExcerpts([]); setConfirmed(false); setAssigning(undefined); setNotify(false);
   }
@@ -174,7 +184,10 @@ function Panel({ target, pushEndpoint, document: doc, baseVersion, range, review
     });
     signal.throwIfAborted();
     setBinding(agent);
-    if (agent.bindingRevision !== binding?.bindingRevision || !agent.available) { resetApproval(); }
+    if ((!agent.memoryEnabled && tab === "agents") || (!agent.memoryEnabled && !agent.hasMemories && tab === "memory")) {
+      setTab("proposal");
+    }
+    if (agent.memoryEnabled !== binding?.memoryEnabled || agent.bindingRevision !== binding?.bindingRevision || !agent.available) { resetApproval(); }
     await refresh(agent, signal);
     if (agent.available) { await loadSources(agent, signal); }
   }
@@ -305,10 +318,14 @@ function Panel({ target, pushEndpoint, document: doc, baseVersion, range, review
     if (!ready || !binding || !origin) { return; }
     if (current.current.pending && await refresh(binding, signal)) { return; }
     const prompt = draft.prompt;
-    const payload = selectionPayload(target, await documentHash(doc), range, await workHash(selected), baseVersion, binding, excerpts);
+    await checkChoices(task, binding, memory, signal);
+    const payload = {
+      ...selectionPayload(target, await documentHash(doc), range, await workHash(selected), baseVersion, binding, excerpts),
+      ...(memory.refs.length ? { memoryRefs: memory.refs } : {}),
+    };
     const proof = { id: origin.id, revision: origin.revision, start: offset, end: offset + selected.length };
-    const signature = await workHash(JSON.stringify([payload, proof, binding.agentRevision]));
-    const pending = requestIdentity(current.current.pending, signature, await workHash(prompt));
+    const signature = await workHash(JSON.stringify([payload, proof, binding.agentRevision, ...(memory.threadId ? [memory.threadId] : [])]));
+    const pending = requestIdentity(current.current.pending, signature, await workHash(prompt), memory.threadId);
     signal.throwIfAborted();
     save({ pending });
     const shared = { ...payload, requestId: pending.requestId, threadId: pending.threadId };
@@ -451,6 +468,7 @@ function Panel({ target, pushEndpoint, document: doc, baseVersion, range, review
   }
 
   function changeTab(next: typeof tab) {
+    if (tab !== next) { setMemory(noMemory); setConfirmed(false); }
     setDetail(undefined); setReceipt(undefined); setAssigning(undefined); setTab(next);
     scroll.current?.scrollTo(0, 0);
   }
@@ -477,6 +495,10 @@ function Panel({ target, pushEndpoint, document: doc, baseVersion, range, review
         {unread > 0 && <span aria-label={`미확인 ${unread}건`}>{unread}</span>}</button>
       <button type="button" aria-pressed={tab === "jobs"} onClick={() => changeTab("jobs")}>작업
         {waiting > 0 && <span>{waiting}</span>}</button>
+      {(binding?.memoryEnabled || binding?.hasMemories) && <button type="button" disabled={busy}
+        aria-pressed={tab === "memory"} onClick={() => changeTab("memory")}>업무 기억</button>}
+      {binding?.memoryEnabled && <button type="button" disabled={busy}
+        aria-pressed={tab === "agents"} onClick={() => changeTab("agents")}>담당 설정</button>}
     </div>
     {alert && <p className={styles.warning} role="alert">{alert}</p>}
     {notice && <p className={styles.notice} role="status">{notice}</p>}
@@ -492,7 +514,9 @@ function Panel({ target, pushEndpoint, document: doc, baseVersion, range, review
               if (!await refresh(binding, signal)) { setNotice("아직 접수 내역이 없습니다. 요청문과 선택 구간을 확인해 주세요."); }
             })}>접수 상태 확인</button>
         </div>}
-        {tab === "jobs" ? <>
+        {tab === "memory" ? <WorkMemoryPanel scope={task} writerId={binding.agentId} runs={runs} /> :
+          tab === "agents" ? <WorkMemoryAgents scope={task} onChanged={() => { resetApproval(); void perform(connect); }} /> :
+          tab === "jobs" ? <>
           {!runs.length && <p className={styles.note}>이 문서에서 요청한 작업이 여기에 표시됩니다.</p>}
           {runs.map(row => <article className={styles.box} key={row.runId}>
             <div className={styles.row}><strong>{statuses[row.output?.state ?? row.status] ?? "상태 확인 필요"}</strong>
@@ -521,6 +545,7 @@ function Panel({ target, pushEndpoint, document: doc, baseVersion, range, review
             <p className={styles.warning}>원문이 달라졌습니다. 제안을 반영할 수 없습니다.</p>}
           <ins className={styles.after} data-work-proposal="">{result.body}</ins>
           <Delivery run={opened} />
+          {binding.memoryEnabled && <WorkMemoryCandidate key={opened.runId} scope={task} run={opened} />}
           {result.evidence.map((ref, index) => <small key={index}>{index ? "참고" : "원본"} · {sources.find(row => row.id === ref.id)?.title ?? ref.id} · {ref.revision}판 · {rangeText(ref)}</small>)}
           {(reviewed || !canSend) && <small>{label}</small>}
           <div className={styles.row}>
@@ -537,6 +562,7 @@ function Panel({ target, pushEndpoint, document: doc, baseVersion, range, review
               onClick={() => void perform(signal => openRun(row, signal), "selection")}>제안 보기</button>
           </article>)}
           {binding.available && <>
+            {!permitted && <p className={styles.note}>담당 설정에서 수정 제안 권한을 배정하세요.</p>}
             {label && <p className={styles.note}>{label}</p>}
             <div className={styles.row}><strong>업무 자료 · {assigned.length}</strong>
               <button type="button" className={styles.secondary} disabled={busy} aria-expanded={Boolean(assigning)}
@@ -577,7 +603,7 @@ function Panel({ target, pushEndpoint, document: doc, baseVersion, range, review
                     }}><UiIcon name="close" size={15} /></button></div>
                   <div className={styles.quote}>{item.preview}</div>
                 </div>)}
-                {excerpts.length < 5 && <label>참고 발췌 <small>선택 사항 · {excerpts.length}/5</small>
+                {excerpts.length < excerptLimit && <label>참고 발췌 <small>선택 사항 · {excerpts.length}/{excerptLimit}</small>
                   <select value={reference?.id ?? ""} disabled={busy} onChange={event => chooseSource(event.target.value, false)}>
                     <option value="">자료 선택</option>
                     {assigned.filter(source => !excerpts.some(row => row.id === source.id))
@@ -593,6 +619,8 @@ function Panel({ target, pushEndpoint, document: doc, baseVersion, range, review
                     onClick={() => void perform(preview, "selection")}>발췌 미리보기</button>
                 </>}
               </div>}
+            {canRequest && !assigning && binding.memoryEnabled && <WorkMemoryInput scope={task} agent={binding}
+              value={memory} change={choice => { setMemory(choice); setConfirmed(false); }} runs={runs} disabled={busy} />}
           </>}
         </>}
       </>}
@@ -608,7 +636,7 @@ function Panel({ target, pushEndpoint, document: doc, baseVersion, range, review
       <label className={styles.check}>
         <input type="checkbox" disabled={busy || !origin || !matches.includes(offset) || Boolean(reference)} checked={confirmed}
           onChange={event => setConfirmed(event.target.checked)} />
-        <span>이번 요청에만 사용<small>Kanana에 요청문, 선택 구간과 발췌 {excerpts.length}건 전송</small></span>
+        <span>이번 요청에만 사용<small>Kanana에 요청문, 선택 구간과 발췌 {excerpts.length}건{memory.refs.length > 0 && ` 및 기억 ${memory.refs.length}건`} 전송</small></span>
       </label>
       {pushEndpoint && <label className={styles.check}>
         <input type="checkbox" disabled={busy} checked={notify} onChange={event => setNotify(event.target.checked)} />
@@ -627,6 +655,8 @@ function Delivery({ run }: { run: WorkRun }) {
     <summary>{run.status === "unknown" ? "전송 시도" : "처리 정보"} · {data.provider}</summary>
     <small>{data.model} · {data.bytes.toLocaleString()}바이트 · {run.fallback ? "대체 처리" : "대체 처리 없음"}</small>
     <small>선택 {data.selectionBytes.toLocaleString()}바이트 · 발췌 {data.references.length}건</small>
+    {data.decisions?.map(item => <small key={item.id}>결정 · {item.id} · {item.revision}판</small>)}
+    {data.summary && <small>갈래 요약 · {data.summary.id} · {data.summary.revision}판</small>}
     {data.references.map(item => <small key={item.id}>{item.id} · {item.revision}판 · {item.truncated ? "일부 전송" : "잘림 없음"}</small>)}
   </details>;
 }

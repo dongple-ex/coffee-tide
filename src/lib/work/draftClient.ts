@@ -1,3 +1,4 @@
+import { noMemory, type MemoryChoice } from "./memoryClient";
 import { readBoard } from "@/lib/canvas/workCanvas";
 import type { WorkspaceItem } from "@/lib/data/contracts";
 import {
@@ -25,7 +26,7 @@ export function draftPath(id: string) { return "/api/work-runs/" + encodeURIComp
 
 export function draftPending(run: WorkRun) {
   return ["queued", "claimed", "running"].includes(run.status) ||
-    (run.status === "succeeded" && run.output?.state === "pending");
+    (run.status === "succeeded" && run.output?.kind === "document" && run.output.state === "pending");
 }
 
 export function matchesDraftCard(board: WorkspaceItem, scope: DraftScope, link: {
@@ -39,19 +40,20 @@ export function matchesDraftCard(board: WorkspaceItem, scope: DraftScope, link: 
 }
 
 export async function draftRequest(scope: DraftScope, version: number, binding: WorkBinding, excerpts: WorkExcerpt[],
-  draft: PanelDraft, pushEndpoint?: string) {
+  draft: PanelDraft, pushEndpoint?: string, memory: MemoryChoice = noMemory) {
   if (!binding.available || binding.executor !== "kanana" || !draft.prompt.trim() || byteLength(draft.prompt) > 2000 ||
-    version < 1 || excerpts.length > 5 || new Set(excerpts.map(row => row.id)).size !== excerpts.length ||
+    version < 1 || excerpts.length > (binding.memoryEnabled ? 8 : 5) || new Set(excerpts.map(row => row.id)).size !== excerpts.length ||
     excerpts.some(row => !binding.sourceIds.includes(row.id) || !row.excerptId || byteLength(row.preview) > 3000)) {
     throw new Error("작성 담당과 요청문, 참고할 자료를 다시 확인해 주세요.");
   }
   const payload = {
     operation: "create_document", taskId: scope.taskId, boardItemId: scope.boardItemId, agentId: binding.agentId,
+    ...(memory.refs.length ? { memoryRefs: memory.refs } : {}),
     selectedRefs: excerpts.map(({ id, revision, excerptId }) => ({ id, revision, excerptId })),
     expectedVersions: { board: version, binding: binding.bindingRevision, policy: binding.policyVersion },
   };
-  const signature = await workHash(JSON.stringify([payload, binding.agentRevision, pushEndpoint]));
-  const identity = requestIdentity(draft.pending, signature, await workHash(draft.prompt));
+  const signature = await workHash(JSON.stringify([payload, binding.agentRevision, pushEndpoint, ...(memory.threadId ? [memory.threadId] : [])]));
+  const identity = requestIdentity(draft.pending, signature, await workHash(draft.prompt), memory.threadId);
   const shared = { ...payload, requestId: identity.requestId, threadId: identity.threadId };
   return {
     identity,

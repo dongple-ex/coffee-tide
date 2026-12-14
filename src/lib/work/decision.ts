@@ -1,6 +1,7 @@
 import "server-only";
 import { applyWorkChange, documentHash } from "../canvas/workEditor";
-import { scopeInput, taskBoard } from "./access";
+import { taskBoard } from "./access";
+import { scopeInput } from "./context";
 import { ensure, exact, fingerprint, found, hashValue, id, integer, requireEnabled, revisionMatches, WorkError, type Data } from "./protocol";
 import type { WorkStore } from "./store";
 
@@ -15,6 +16,7 @@ export async function decide(tx: WorkStore, runId: string, body: Data) {
   const key = { operation: "decision", request_id: decisionId };
   const prior = await tx.one("work_request_receipts", key);
   const run = found(await tx.one("work_agent_runs", { run_id: runId }));
+  ensure(run.operation !== "review", 422, "READ_ONLY_RESULT", "검토 의견은 문서를 변경할 수 없습니다.");
   const scope = run.scope;
   ensure(run.status === "succeeded" && run.operation === "revise_document" && scope.operation === "revise_document", 409, "NOT_PROPOSAL", "수정 제안만 수락할 수 있습니다.");
   if (prior) {

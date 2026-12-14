@@ -1,6 +1,6 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
-import { approvedRequest, scopeInput } from "./access";
+import { approvedRequest, scopeInput } from "./context";
 import { DAY, requireEnabled, WorkError, workEnabled } from "./protocol";
 import { WorkProviderError } from "./provider";
 import type { Reference, Run } from "./records";
@@ -61,7 +61,7 @@ async function beforeSend(tx: WorkStore, worker: Run, queued: number) {
     requireEnabled(tx.owner);
     tx.before(row.lease_until!);
     tx.before(Date.parse(row.created_at) + DAY);
-    const prepared = await approvedRequest(tx, row.scope, row.prompt!);
+    const prepared = await approvedRequest(tx, row.scope, row.prompt!, true);
     const running: Run = {
       ...row, status: "running", started_at: new Date().toISOString(), delivery: prepared.delivery,
       lease_until: new Date(Date.now() + LEASE).toISOString(), revision: row.revision + 1,
@@ -114,7 +114,7 @@ export async function finish(owner: string, worker: Run, reply: { text: string }
     const evidence: Reference[] = [...(row.scope.origin ? [row.scope.origin] : []), ...row.scope.excerpts.map(({ id, revision, start, end }) => ({ id, revision, start, end }))];
     tx.put("work_agent_runs", terminal(row, "succeeded", changed ? "SOURCE_CHANGED" : null));
     tx.put("work_agent_outputs", {
-      run_id: row.run_id, revision: 1, kind: row.operation === "create_document" ? "document" : "proposal", expires_at: new Date(Date.now() + DAY).toISOString(),
+      run_id: row.run_id, revision: 1, kind: row.operation === "create_document" ? "document" : row.operation === "review" ? "review" : "proposal", expires_at: new Date(Date.now() + DAY).toISOString(),
       provider: row.delivery!.provider, body: reply.text, evidence, state: changed ? "needs_review" : "pending", decision_id: null, applied_at: null, read_at: null,
     });
     return true;

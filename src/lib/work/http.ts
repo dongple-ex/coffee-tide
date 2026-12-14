@@ -14,6 +14,13 @@ function reply(data: unknown, status = 200) {
 
 async function read(request: Request): Promise<Data> {
   const query = new URL(request.url).searchParams;
+  if (request.method === "DELETE") {
+    const first = await request.body?.getReader().read();
+    ensure(!query.size && (!first || first.done), 400, "INVALID_QUERY", "삭제 요청은 조건 헤더만 지정해 주세요.");
+    const version = request.headers.get("if-match")?.match(/^(?:"([1-9]\d*)"|([1-9]\d*))$/);
+    ensure(version, 400, "IF_MATCH_REQUIRED", "현재 개정을 If-Match로 지정해 주세요.");
+    return { expectedRevision: Number(version[1] ?? version[2]), requestId: request.headers.get("idempotency-key") };
+  }
   if (request.method === "GET") {
     ensure([...query.keys()].every(key => query.getAll(key).length === 1), 400, "INVALID_QUERY", "조회 조건이 중복되었습니다.");
     return Object.fromEntries(query);
@@ -76,7 +83,8 @@ export async function withWorkSession(request: Request, handler: (owner: string,
     }
     if (error instanceof WorkProviderError) {
       const status = error.code === "INPUT_TOO_LARGE" ? 413 : error.code === "INVALID_INPUT" ? 422 : 503;
-      return reply({ error: error.message, code: error.code, retryable: status === 503 }, status);
+      return reply({ error: error.message, code: error.code, retryable: status === 503,
+        removable: status === 413 ? ["selectedRefs", "memoryRefs"] : undefined }, status);
     }
     console.warn("[work] request failed", error instanceof Error ? error.name : "UNAVAILABLE");
     return reply({ error: "업무 정보를 확인할 수 없습니다. 잠시 후 다시 시도해 주세요.", code: "UNAVAILABLE", retryable: true }, 503);

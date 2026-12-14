@@ -1,15 +1,16 @@
 import type { WorkRange } from "../canvas/workEditorText";
 import type { prepareWorkInput } from "./provider";
 
-export type Operation = "revise_document" | "create_document";
-export type Role = "writer";
+export type Operation = "revise_document" | "create_document" | "review";
+export type Permission = Operation | "use_memory" | "observe";
+export type Role = "writer" | "reviewer";
 export type RunStatus = "queued" | "claimed" | "running" | "succeeded" | "cancelled" | "failed" | "discarded" | "unknown";
 export interface Agent {
   agent_id: string;
   name: string;
   role: Role;
   executor: "kanana";
-  status: "active" | "paused";
+  status: "active" | "paused" | "draft";
   revision: number;
   persona_id: string | null;
 }
@@ -17,8 +18,8 @@ export interface Binding {
   task_id: string;
   agent_id: string;
   board_item_id: string;
-  status: "active" | "paused";
-  permissions: Operation[];
+  status: "active" | "paused" | "revoked";
+  permissions: Permission[];
   revision: number;
 }
 export interface Source {
@@ -43,7 +44,40 @@ export interface Selection extends WorkRange {
   documentHash: string;
   selectionHash: string;
 }
+export interface VersionRef { id: string; revision: number }
+export interface MemoryRecord {
+  memory_id: string;
+  task_id: string;
+  agent_id: string;
+  revision: number;
+  kind: "decision" | "summary";
+  state: "candidate" | "confirmed" | "stale" | "discarded" | "revoked" | "expired";
+  content: string | null;
+  decision_key: string | null;
+  thread_id: string | null;
+  confirmed_by: string | null;
+  confirmed_at: string | null;
+  expires_at: string | null;
+  allow_model_use: boolean;
+  reason: string | null;
+}
+export interface MemorySource {
+  memory_id: string;
+  memory_revision: number;
+  source_kind: "item" | "output" | "user";
+  source_id: string;
+  source_revision: number;
+  valid_until: string | null;
+}
+export interface MemoryShare {
+  memory_id: string;
+  memory_revision: number;
+  task_id: string;
+  recipient_agent_id: string;
+  binding_revision: number;
+}
 export type RunScope = {
+  memoryRefs?: VersionRef[];
   taskId: string;
   boardItemId: string;
   agentId: string;
@@ -52,7 +86,8 @@ export type RunScope = {
   agentRevision: number;
   excerpts: Excerpt[];
 } & ({ operation: "revise_document"; target: Selection; origin: Reference } |
-  { operation: "create_document"; target?: never; origin?: never });
+  { operation: "create_document"; target?: never; origin?: never } |
+  { operation: "review"; parentRunId: string; parentOutputRevision: number; target?: never; origin?: never });
 export interface Grant {
   grant_id: string;
   request_id: string;
@@ -89,7 +124,7 @@ export interface Run {
 export interface Output {
   run_id: string;
   revision: number;
-  kind: "proposal" | "document";
+  kind: "proposal" | "document" | "review";
   expires_at: string;
   provider: string;
   body: string | null;
@@ -108,6 +143,9 @@ export interface Receipt {
   receipt: Record<string, unknown>;
 }
 export interface Tables {
+  work_agent_memories: MemoryRecord;
+  work_memory_sources: MemorySource;
+  work_memory_shares: MemoryShare;
   work_agents: Agent;
   work_agent_bindings: Binding;
   work_agent_sources: Source;

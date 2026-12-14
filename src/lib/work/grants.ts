@@ -1,9 +1,10 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
-import { assignment, scopeInput, sourceText } from "./access";
+import { assignment, sourceText } from "./access";
+import { scopeInput } from "./context";
 import {
   ensure, exact, fingerprint, FIVE_MINUTES, found, hashValue, id, integer, literal, POLICY_VERSION,
-  requireEnabled, sha, signed, verify, type Data,
+  requireEnabled, sha, signed, verify, versions, byId, type Data,
 } from "./protocol";
 import type { Excerpt, Grant, Reference, RunScope, Selection } from "./records";
 import type { WorkStore } from "./store";
@@ -22,29 +23,37 @@ function target(value: unknown): Selection {
 }
 
 function selected(value: unknown) {
-  ensure(Array.isArray(value) && value.length <= 5);
+  ensure(Array.isArray(value));
+  ensure(value.length <= 8, 413, "INPUT_TOO_LARGE", "참고 원본을 8개 이하로 줄여 주세요.");
   const refs = value.map(raw => {
     const ref = exact(raw, ["id", "revision", "excerptId"]);
     return { id: id(ref.id), revision: integer(ref.revision), excerptId: literal(ref.excerptId, 8192) };
   });
   ensure(new Set(refs.map(row => row.id)).size === refs.length, 422, "DUPLICATE_SOURCE", "같은 자료는 한 번만 선택해 주세요.");
-  return refs.sort((a, b) => a.id < b.id ? -1 : a.id === b.id ? 0 : 1);
+  return refs.sort(byId);
 }
 
-const commonKeys = ["requestId", "operation", "taskId", "boardItemId", "agentId", "threadId", "expectedVersions", "target", "selectedRefs"];
+const commonKeys = ["requestId", "operation", "taskId", "boardItemId", "agentId", "threadId", "expectedVersions", "target", "selectedRefs",
+  "memoryRefs", "parentRunId", "parentOutputRevision"];
 function request(body: Data) {
-  ensure(body.operation === "revise_document" || body.operation === "create_document",
+  ensure(body.operation === "revise_document" || body.operation === "create_document" || body.operation === "review",
     403, "UNSUPPORTED_OPERATION", "지원하지 않는 업무 요청입니다.");
-  if (body.operation === "create_document") {
-    ensure(!("target" in body) && !("origin" in body), 422, "INVALID_TARGET", "새 초안에는 선택 구간이나 승인 원본을 지정할 수 없습니다.");
+  if (body.operation !== "revise_document") {
+    ensure(!("target" in body) && !("origin" in body), 422, "INVALID_TARGET", "이 요청에는 편집기 선택 구간이나 승인 원본을 지정할 수 없습니다.");
   }
-  const versions = exact(body.expectedVersions, ["board", "binding", "policy"]);
+  ensure(body.operation === "review" || (!("parentRunId" in body) && !("parentOutputRevision" in body)),
+    422, "INVALID_TARGET", "검토 요청에서만 부모 결과를 지정할 수 있습니다.");
+  const expected = exact(body.expectedVersions, ["board", "binding", "policy"]);
+  const memoryRefs = body.operation === "review" || body.memoryRefs !== undefined ? versions(body.memoryRefs, 11) : undefined;
   return {
     requestId: id(body.requestId, 160), taskId: id(body.taskId), boardItemId: id(body.boardItemId),
     agentId: id(body.agentId), threadId: id(body.threadId), selectedRefs: selected(body.selectedRefs),
-    ...(body.operation === "revise_document" ? { operation: body.operation, target: target(body.target) } as const :
+    ...(memoryRefs ? { memoryRefs } : {}),
+    ...(body.operation === "review" ? { operation: body.operation, parentRunId: id(body.parentRunId),
+      parentOutputRevision: integer(body.parentOutputRevision) } as const :
+      body.operation === "revise_document" ? { operation: body.operation, target: target(body.target) } as const :
       { operation: body.operation } as const),
-    expectedVersions: { board: integer(versions.board), binding: integer(versions.binding), policy: integer(versions.policy) },
+    expectedVersions: { board: integer(expected.board), binding: integer(expected.binding), policy: integer(expected.policy) },
   } as const;
 }
 
@@ -72,7 +81,7 @@ export async function preview(tx: WorkStore, input: Data) {
 }
 
 function grantReply(grant: Grant) {
-  return { inputGrantId: grant.grant_id, requestId: grant.request_id, scope: grant.operation === "revise_document" ? "selection" : "request",
+  return { inputGrantId: grant.grant_id, requestId: grant.request_id, scope: grant.operation === "revise_document" ? "selection" : grant.operation === "review" ? "review" : "request",
     referenceCount: grant.scope.excerpts.length, consumed: !!grant.consumed_at,
     validForSeconds: grant.consumed_at ? 0 : Math.max(0, Math.ceil((Date.parse(grant.expires_at) - Date.now()) / 1000)) };
 }

@@ -8,7 +8,6 @@ import { safeRange } from "../canvas/workEditorText";
 import { ensure, found, literal, POLICY_VERSION, sha, WorkError, type Data } from "./protocol";
 import { available, type WorkStore } from "./store";
 import type { Reference, RunScope, Selection, Source } from "./records";
-import { prepareWorkInput } from "./provider";
 
 export async function taskBoard(tx: WorkStore, taskId: string, boardItemId: string) {
   await tx.load([taskId, boardItemId]);
@@ -100,10 +99,10 @@ export async function currentSelection(tx: WorkStore, ctx: Assignment, target: S
   return { card, document: card.document, text };
 }
 
-export async function scopeInput(tx: WorkStore, scope: RunScope, check: "before" | "decision" | "read" | "finish" = "before") {
+export async function scopeEvidence(tx: WorkStore, scope: RunScope, check: "before" | "decision" | "read" | "finish" = "before") {
   const ctx = await assignment(tx, scope.taskId, scope.boardItemId, scope.agentId);
   const versions = scope.expectedVersions;
-  ensure(ctx.agent.role === "writer" && ctx.binding.permissions.includes(scope.operation), 403, "ROLE_FORBIDDEN",
+  ensure(ctx.agent.role === (scope.operation === "review" ? "reviewer" : "writer") && ctx.binding.permissions.includes(scope.operation), 403, "ROLE_FORBIDDEN",
     "이 담당이 처리할 수 없는 요청입니다.");
   ensure(versions.policy === POLICY_VERSION && ctx.binding.revision === versions.binding &&
     ctx.agent.revision === scope.agentRevision, 409, "ASSIGNMENT_CHANGED", "담당이나 자료 배정이 바뀌었습니다. 범위를 다시 확인해 주세요.");
@@ -135,13 +134,6 @@ export async function scopeInput(tx: WorkStore, scope: RunScope, check: "before"
     references.push({ id: ref.id, revision: ref.revision, text });
   }
   return { ctx, selected, selection, references, changed };
-}
-
-export async function approvedRequest(tx: WorkStore, scope: RunScope, prompt: string) {
-  const { selection, references } = await scopeInput(tx, scope);
-  return prepareWorkInput(scope.operation === "revise_document"
-    ? { operation: scope.operation, prompt, references, selection }
-    : { operation: scope.operation, prompt, references });
 }
 
 export function recoverableDenial(error: unknown): string {

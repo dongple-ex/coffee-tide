@@ -1,15 +1,24 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
-import { approvedRequest, currentSelection, recoverableDenial, scopeInput, taskBoard } from "./access";
+import { currentSelection, recoverableDenial, taskBoard } from "./access";
+import { approvedRequest, scopeInput } from "./context";
 import { documentKeys } from "./attach";
 import { consume, runInput } from "./grants";
 import { DAY, ensure, exact, fingerprint, found, id, integer, pageQuery, requireEnabled, revisionMatches, type Data } from "./protocol";
 import type { Output, Run, Stored } from "./records";
 import { available, type WorkStore } from "./store";
 import { workDestination } from "./notify";
+import { parseReviewResult } from "./reviewResult";
+import { purgeMemories } from "./memories";
 
 function brief(run: Run) {
   return { runId: run.run_id, requestId: run.request_id, status: run.status, revision: run.revision };
+}
+
+function accepted(run: Run) {
+  return { ...brief(run), ...(run.scope.operation === "review" ? {
+    parentRunId: run.scope.parentRunId, parentOutputRevision: run.scope.parentOutputRevision,
+  } : {}) };
 }
 
 export async function enqueue(tx: WorkStore, input: Data, queued: number) {
@@ -21,7 +30,7 @@ export async function enqueue(tx: WorkStore, input: Data, queued: number) {
   if (prior) {
     ensure(prior.fingerprint === digest, 409, "REQUEST_KEY_REUSED", "이미 다른 요청에 사용한 요청 번호입니다.");
     await scopeInput(tx, prior.scope, "read");
-    return brief(prior);
+    return accepted(prior);
   }
   ensure(queued < 5, 429, "QUEUE_FULL", "대기 중인 요청이 5건입니다. 요청문을 보존했습니다.");
   const scope = await consume(tx, request);
@@ -35,7 +44,7 @@ export async function enqueue(tx: WorkStore, input: Data, queued: number) {
     cancel_requested_at: null, finished_at: null, reason: null, delivery: null,
   };
   tx.put("work_agent_runs", value);
-  return brief(value);
+  return accepted(value);
 }
 
 export function terminal(run: Run, status: "cancelled" | "failed" | "unknown" | "discarded" | "succeeded", reason: string | null): Run {
@@ -79,11 +88,16 @@ export async function describeRun(tx: WorkStore, run: Stored<Run>, detail: boole
     ? await tx.one("work_request_receipts", { operation: "decision", request_id: output.decision_id }) : undefined;
   const attachment = output?.kind === "document" && state === "attached"
     ? await tx.one("work_request_receipts", { operation: "attach", request_id: run.run_id }) : undefined;
-  const delivery = run.delivery && hidden ? { ...run.delivery, references: [] } : run.delivery;
+  const delivery = run.delivery && hidden
+    ? { ...run.delivery, references: [], decisions: undefined, summary: undefined, parent: undefined } : run.delivery;
+  const review = output?.kind === "review" && !hidden && detail ? found(parseReviewResult(found(output.body))) : null;
+  const parent = review && run.scope.operation === "review" ? await tx.one("work_agent_runs", { run_id: run.scope.parentRunId }) : null;
+  const reviewBody = review?.findings.map(row => row.text).join("\n") || "검토에 필요한 근거가 부족합니다.";
   return {
     ...brief(run), taskId: run.task_id, boardItemId: run.board_item_id, threadId: run.thread_id, agentId: run.agent_id,
     operation: run.operation, createdAt: run.created_at, startedAt: run.started_at, finishedAt: run.finished_at,
     cancelRequestedAt: run.cancel_requested_at, reason: run.reason ?? undefined, target: run.scope.target,
+    ...(run.scope.operation === "review" && !hidden ? { parentRunId: run.scope.parentRunId, parentOutputRevision: run.scope.parentOutputRevision } : {}),
     delivery, fallback: false, receipt: receipt?.receipt,
     board: detail && includeBoard && attachment ? item : undefined,
     output: output ? {
@@ -91,7 +105,9 @@ export async function describeRun(tx: WorkStore, run: Stored<Run>, detail: boole
       reason: state === "needs_review" ? run.reason ?? "SOURCE_CHANGED" : undefined,
       kind: output.kind, revision: output.revision, state, provider: output.provider, expiresAt: output.expires_at,
       readAt: output.read_at ? new Date(output.read_at).toISOString() : undefined, appliedAt: output.applied_at ? new Date(output.applied_at).toISOString() : undefined, decisionId: output.decision_id ?? undefined,
-      evidence: hidden ? [] : output.evidence, body: hidden || !detail ? undefined : output.body,
+      ...(review ? { ...review, citedIds: [...new Set(review.findings.flatMap(row => row.evidenceIds))],
+        sameModel: !!parent?.delivery && parent.delivery.model === run.delivery?.model && parent.delivery.provider === run.delivery.provider } : {}),
+      evidence: hidden ? [] : output.evidence, body: hidden || !detail ? undefined : review ? reviewBody : output.body,
     } : undefined,
   };
 }
@@ -136,6 +152,7 @@ export async function markRead(tx: WorkStore, runId: string, input: Data) {
 }
 
 export async function purgeExpired(tx: WorkStore) {
+  await purgeMemories(tx);
   const now = new Date().toISOString();
   const cutoff = new Date(Date.now() - 30 * DAY).toISOString();
   const old = available(await tx.db.from("work_agent_outputs").select("*").eq("user_id", tx.owner)
@@ -148,8 +165,9 @@ export async function purgeExpired(tx: WorkStore) {
   for (const row of receipts) { tx.delete("work_request_receipts", row); }
   const grants = available(await tx.db.from("work_input_grants").select("grant_id").eq("user_id", tx.owner).lt("expires_at", cutoff).limit(100));
   for (const row of grants) { tx.delete("work_input_grants", row); }
-  const runs = available(await tx.db.from("work_agent_runs").select("run_id").eq("user_id", tx.owner)
-    .lt("finished_at", cutoff).limit(100));
+  const runs = available(await tx.db.rpc("work_prunable_runs", {
+    p_user: tx.owner, p_cutoff: cutoff, p_limit: 100,
+  })) as { run_id: string }[];
   for (const row of runs) { tx.delete("work_agent_runs", row); }
   return old.length + receipts.length + grants.length + runs.length;
 }

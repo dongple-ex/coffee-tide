@@ -38,6 +38,21 @@ export function id(input: unknown, length = 240) {
   return value;
 }
 
+export function byId<T extends { id: string }>(a: T, b: T) {
+  return a.id < b.id ? -1 : a.id === b.id ? 0 : 1;
+}
+
+export function versions(input: unknown, max: number) {
+  ensure(Array.isArray(input));
+  ensure(input.length <= max, 413, "INPUT_TOO_LARGE", "선택한 항목을 " + max + "개 이하로 줄여 주세요.");
+  const refs = input.map(row => {
+    const value = exact(row, ["id", "revision"]);
+    return { id: id(value.id), revision: integer(value.revision) };
+  });
+  ensure(new Set(refs.map(ref => ref.id)).size === refs.length, 422, "DUPLICATE_SOURCE", "같은 항목은 한 번만 선택해 주세요.");
+  return refs.sort(byId);
+}
+
 export function integer(input: unknown, min = 1) {
   ensure(typeof input === "number" && Number.isSafeInteger(input) && input >= min);
   return input;
@@ -106,6 +121,14 @@ export function pageQuery(owner: string, kind: string, params: Data) {
 
 export function workEnabled(owner: string) {
   return process.env.WORK_CANVAS_USERS?.split(",").some(value => value.trim() === owner) === true;
+}
+
+export function memoryEnabled(owner: string) {
+  return workEnabled(owner) && process.env.WORK_MEMORY_USERS?.split(",").some(value => value.trim() === owner) === true;
+}
+
+export function requireMemory(owner: string) {
+  ensure(memoryEnabled(owner), 403, "MEMORY_DISABLED", "이 계정에서 새 업무 기억과 검토 요청을 사용할 수 없습니다.");
 }
 
 export function requireEnabled(owner: string) {

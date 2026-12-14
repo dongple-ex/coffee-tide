@@ -1,16 +1,21 @@
 "use client";
 
-import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
-import { rawRange, safeRange, textareaText, type WorkRange } from "@/lib/canvas/workEditorText";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import type { WorkspaceItem } from "@/lib/data/contracts";
 import {
   byteLength, readPanelDraft, savePanelDraft, workHash, workList, workRequest, WorkRequestError,
-  type PanelDraft, type WorkBinding, type WorkExcerpt, type WorkRun, type WorkSource, type WorkSourceText,
+  type PanelDraft, type WorkBinding, type WorkExcerpt, type WorkRun,
 } from "@/lib/work/client";
 import {
   draftDetail, draftInBoard, draftKey, draftPath, draftPending, draftRequest, matchesDraftCard,
   type AttachReply, type DraftScope,
 } from "@/lib/work/draftClient";
+import { checkChoices, directory, noMemory, type MemoryChoice } from "@/lib/work/memoryClient";
+import { canReview, reviewDetail, reviewList } from "@/lib/work/reviewClient";
+import { WorkMemoryCandidate, WorkMemoryInput, WorkMemoryPanel } from "./WorkMemory";
+import { WorkMemoryAgents } from "./WorkMemoryAgents";
+import { WorkReview, WorkReviewResult } from "./WorkReview";
+import { DraftSources } from "./WorkDraftComposerSources";
 import { UiIcon } from "../UiIcon";
 import styles from "./WorkDraftComposer.module.css";
 
@@ -23,7 +28,8 @@ interface Props extends DraftScope {
 }
 
 type Operation = (signal: AbortSignal) => Promise<void>;
-type View = "request" | "jobs" | undefined;
+type View = "request" | "jobs" | "memory" | "agents" | undefined;
+const titles = { request: "새 초안 요청", jobs: "초안 작업함", memory: "업무 기억", agents: "담당 설정" };
 const labels: Record<string, string> = {
   queued: "대기 중", claimed: "준비 중", running: "작성 중", unknown: "전달 여부 미확인",
   cancelled: "취소됨", failed: "작성 실패", discarded: "결과 폐기", succeeded: "작성 완료",
@@ -60,6 +66,10 @@ function Composer(props: Props) {
   const saved = useRef<PanelDraft>({ prompt: "" });
   const [draft, setDraft] = useState<PanelDraft>({ prompt: "" });
   const [agent, setAgent] = useState<WorkBinding>();
+  const [memory, setMemory] = useState<MemoryChoice>(noMemory);
+  const [enabled, setEnabled] = useState(false);
+  const [hasMemories, setHasMemories] = useState(false);
+  const [featureNotice, setFeatureNotice] = useState("");
   const [excerpts, setExcerpts] = useState<WorkExcerpt[]>([]);
   const [editingSources, setEditingSources] = useState(false);
   const [approved, setApproved] = useState<number>();
@@ -72,7 +82,8 @@ function Composer(props: Props) {
   const working = runs.filter(draftPending).length;
   const requestBytes = byteLength(draft.prompt);
   const valid = !guest && version > 0 && !!draft.prompt.trim() && requestBytes <= 2000;
-  const ready = !busy && valid && approved === version && agent?.available && !editingSources;
+  const canDraft = agent?.available && (!agent.permissions || agent.permissions.includes("draft"));
+  const ready = !busy && valid && approved === version && canDraft && !editingSources;
 
   function save(patch: Partial<PanelDraft>) {
     saved.current = { ...saved.current, ...patch };
@@ -82,6 +93,7 @@ function Composer(props: Props) {
   }
 
   function resetReview() {
+    setMemory(noMemory);
     setApproved(undefined);
     setNotify(false);
     setEditingSources(false);
@@ -134,9 +146,29 @@ function Composer(props: Props) {
     return true;
   }
 
-  async function refresh(signal: AbortSignal) {
+  function features(state: { memoryEnabled?: boolean; hasMemories?: boolean }) {
+    setEnabled(Boolean(state.memoryEnabled));
+    setHasMemories(Boolean(state.hasMemories));
+    setFeatureNotice("");
+  }
+
+  async function refresh(signal: AbortSignal, reload = false) {
     const rows = (await workList<WorkRun>(owner, "/api/work-runs", { taskId, boardItemId, operation: "create_document" }, signal))
       .filter(row => draftInBoard(row, props));
+    signal.throwIfAborted();
+    if (reload) {
+      try {
+        const current = await directory(props, signal);
+        features(current);
+      } catch (error) {
+        signal.throwIfAborted();
+        if (error instanceof WorkRequestError && [401, 403].includes(error.status)) { throw error; }
+        features({});
+        setFeatureNotice("담당과 업무 기억을 확인할 수 없습니다. 작업 상태를 새로고침하세요.");
+      }
+    }
+    rows.push(...await reviewList(props, signal));
+    rows.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
     signal.throwIfAborted();
     setRuns(rows);
     setDetail(prev => prev && rows.some(row => row.runId === prev.runId && row.output?.revision === prev.output?.revision &&
@@ -163,9 +195,12 @@ function Composer(props: Props) {
     if (guest) { return; }
     try { saved.current = readPanelDraft(key); setDraft(saved.current); }
     catch { setStorageError(true); }
-    void perform(async signal => { await refresh(signal); }, "poll");
+    void perform(async signal => { await refresh(signal, true); }, "poll");
   });
   const resume = useEffectEvent(() => {
+    if (!document.hidden && !guest) { void perform(async signal => { await refresh(signal, true); }, "poll"); }
+  });
+  const poll = useEffectEvent(() => {
     if (!document.hidden && !guest) { void perform(async signal => { await refresh(signal); }, "poll"); }
   });
   useEffect(() => {
@@ -181,7 +216,7 @@ function Composer(props: Props) {
   }, []);
   useEffect(() => {
     if (!working) { return; }
-    const timer = window.setInterval(resume, 2400);
+    const timer = window.setInterval(poll, 2400);
     return () => window.clearInterval(timer);
   }, [working]);
   useLayoutEffect(() => () => {
@@ -212,25 +247,26 @@ function Composer(props: Props) {
 
   function showRequest() {
     if (composing.current || guest || busy) { return; }
-    setView("request"); setDetail(undefined); resetReview();
+    setView("request"); setDetail(undefined); setAgent(undefined); resetReview();
     void perform(async signal => {
       const result = await workRequest<WorkBinding>(owner, "/api/work-agents/default-binding",
         { method: "POST", body: { taskId, boardItemId }, signal });
       signal.throwIfAborted();
-      setAgent(result);
+      setAgent(result); features(result);
     });
   }
 
   function showJobs() {
     if (composing.current || guest || busy) { return; }
     setView("jobs"); setDetail(undefined); resetReview();
-    void perform(async signal => { await refresh(signal); });
+    void perform(async signal => { await refresh(signal, true); });
   }
 
   async function submit(signal: AbortSignal) {
     if (!ready || !agent) { return; }
     if (saved.current.pending && await refresh(signal)) { setView(current => current ? "jobs" : undefined); return; }
-    const request = await draftRequest(props, version, agent, excerpts, draft, notify && pushEndpoint || undefined);
+    await checkChoices(props, agent, memory, signal);
+    const request = await draftRequest(props, version, agent, excerpts, draft, notify && pushEndpoint || undefined, memory);
     signal.throwIfAborted();
     save({ pending: request.identity });
     const { inputGrantId } = await workRequest<{ inputGrantId: string }>(owner, "/api/work-input-grants",
@@ -247,14 +283,15 @@ function Composer(props: Props) {
   }
 
   async function showResult(row: WorkRun, signal: AbortSignal) {
-    const { board, ...run } = await draftDetail(props, row.runId, signal);
+    const { board, ...run } = row.operation === "review" ? await reviewDetail(props, row, signal) :
+      await draftDetail(props, row.runId, signal);
     const output = run.output;
     if (!output || run.status !== "succeeded" || output.state === "revoked") {
       await refresh(signal);
       setMessage("결과를 열 수 없습니다. 작업 상태와 자료 권한을 확인하세요.");
       return;
     }
-    const linked = output.state === "attached" && await receive(board, output, signal);
+    const linked = output.kind === "document" && output.state === "attached" && await receive(board, output, signal);
     signal.throwIfAborted();
     setOpenable(linked ? output.cardId : undefined);
     setDetail(run);
@@ -262,7 +299,7 @@ function Composer(props: Props) {
 
   async function attach(row: WorkRun, signal: AbortSignal) {
     const output = row.output;
-    if (!output || !["pending", "needs_review"].includes(output.state)) { return; }
+    if (!draftInBoard(row, props) || output?.kind !== "document" || !["pending", "needs_review"].includes(output.state)) { return; }
     const reply = await workRequest<AttachReply>(owner, draftPath(row.runId) + "/attach", {
       method: "POST", body: { expectedStatus: output.state, outputRevision: output.revision }, signal,
     });
@@ -305,7 +342,7 @@ function Composer(props: Props) {
     const content = popup.current.querySelector("[data-draft-body]");
     if (!content) { return; }
     const controller = new AbortController();
-    const expiry = window.setTimeout(() => { setDetail(undefined); setMessage("초안 본문의 보관 기간이 지났습니다."); },
+    const expiry = window.setTimeout(() => { setDetail(undefined); setMessage("결과 본문의 보관 기간이 지났습니다."); },
       Math.max(0, Date.parse(output.expiresAt) - Date.now()));
     let visible = false;
     function check() {
@@ -325,6 +362,11 @@ function Composer(props: Props) {
 
   function prompt(value: string) { save({ prompt: value }); setApproved(undefined); }
   const output = detail?.output;
+  function showSettings(next: "agents" | "memory") {
+    if (busy || composing.current || guest) { return; }
+    setView(next); setDetail(undefined); resetReview();
+    setError(""); setMessage("");
+  }
   const summary = guest ? "로그인 후 초안 요청 가능" : version < 1 ? "보드를 동기화한 뒤 요청해 주세요." :
     draft.pending ? "접수 확인 필요" : unread ? `미확인 ${unread}건` : working ? `진행 중 ${working}건` : "";
   return <div className={styles.dock} data-work-drafts=""
@@ -350,7 +392,7 @@ function Composer(props: Props) {
       {storageError ? "요청문을 보관하지 못했습니다. 닫기 전에 복사해 주세요." : error || message}
       {!storageError && <button type="button" aria-label="안내 닫기" onClick={() => { setError(""); setMessage(""); }}><UiIcon name="close" size={15} /></button>}
     </div>}
-    {view && <dialog ref={popup} className={styles.dialog} aria-label={view === "request" ? "새 초안 요청" : "초안 작업함"}
+    {view && <dialog ref={popup} className={styles.dialog} aria-label={titles[view]}
       onCancel={event => { event.preventDefault(); event.stopPropagation(); close(); }}
       onKeyDown={event => {
         event.stopPropagation();
@@ -361,11 +403,17 @@ function Composer(props: Props) {
       }}>
       <header className={styles.heading}>
         <UiIcon name={view === "request" ? "spark" : "inbox"} />
-        <h2>{view === "request" ? "새 초안 요청" : "초안 작업함"}</h2>
+        <h2>{titles[view]}</h2>
         {view === "jobs" && <button type="button" aria-label="작업 상태 새로고침" disabled={busy} onClick={showJobs}>
           <UiIcon name="refresh" size={16} /></button>}
         <button type="button" aria-label="초안 창 닫기" onClick={close}><UiIcon name="close" /></button>
       </header>
+      {(enabled || hasMemories) && <div className={styles.tabs} role="group" aria-label="바리스타 보기">
+        <button type="button" disabled={busy} aria-pressed={view === "jobs"} onClick={showJobs}>작업</button>
+        <button type="button" disabled={busy} aria-pressed={view === "memory"} onClick={() => showSettings("memory")}>업무 기억</button>
+        {enabled && <button type="button" disabled={busy} aria-pressed={view === "agents"} onClick={() => showSettings("agents")}>담당 설정</button>}
+      </div>}
+      {featureNotice && <p role="status" className={styles.info}>{featureNotice}</p>}
       {error && <p role="alert" className={styles.warning}>{error}</p>}
       {storageError && <p role="alert" className={styles.warning}>요청문을 보관할 수 없습니다. 창을 닫기 전에 복사해 주세요.</p>}
       {message && <p role="status" className={styles.info}>{message}</p>}
@@ -376,21 +424,28 @@ function Composer(props: Props) {
             if (!await refresh(signal)) { setMessage("아직 접수된 작업이 없습니다. 요청문을 확인해 주세요."); }
           })}>접수 상태 확인</button>
         </section>}
-        {view === "request" ? <>
+        {view === "memory" ? <WorkMemoryPanel scope={props} writerId={agent?.agentId} runs={runs} /> :
+          view === "agents" ? <WorkMemoryAgents scope={props} onChanged={() => {
+            resetReview(); setAgent(undefined);
+            void perform(async signal => { await refresh(signal, true); });
+          }} /> : view === "request" ? <>
           <label className={styles.field}>요청문
             <textarea aria-label="초안 요청문" value={draft.prompt} disabled={busy} rows={4} placeholder="작성할 문서와 포함할 내용을 알려 주세요."
               onChange={event => prompt(event.target.value)} />
           </label>
           <small>{requestBytes.toLocaleString()} / 2,000바이트{requestBytes > 2000 && " · 요청문을 줄여 주세요."}</small>
           {version < 1 && <p>{summary}</p>}
-          {agent?.available ? <>
+          {agent && canDraft ? <>
             <DraftSources scope={props} agent={agent} excerpts={excerpts} busy={busy} perform={perform}
               editing={editingSources} edit={next => { setEditingSources(next); setApproved(undefined); }}
               change={next => { setExcerpts(next); setApproved(undefined); }}
               assigned={next => { setAgent(next); resetReview(); }} />
+            {enabled && agent.memoryEnabled && <WorkMemoryInput scope={props} agent={agent} runs={runs}
+              value={memory} disabled={busy} change={choice => { setMemory(choice); setApproved(undefined); }} />}
             <div className={styles.explain}>
               <strong>Kanana에 보낼 내용</strong>
-              <p>{excerpts.length ? `요청문과 미리 본 발췌 ${excerpts.length}건만 보냅니다.` : "입력한 요청문만 보냅니다."}</p>
+              <p>{memory.refs.length ? `요청문과 선택한 발췌 ${excerpts.length}건, 업무 기억 ${memory.refs.length}건을 보냅니다.` :
+                excerpts.length ? `요청문과 미리 본 발췌 ${excerpts.length}건만 보냅니다.` : "입력한 요청문만 보냅니다."}</p>
               <p>완성된 초안은 이 업무의 새 문서 카드로 자동 연결됩니다. 연결할 수 없으면 작업함에 보관합니다.</p>
             </div>
             <label className={styles.check}>
@@ -401,20 +456,30 @@ function Composer(props: Props) {
               <input type="checkbox" checked={notify} disabled={busy} onChange={event => setNotify(event.target.checked)} />
               이 기기로 이번 요청의 완료 알림 받기
             </label>}
-          </> : <p>{busy ? "작성 담당 확인 중…" : agent?.reason ?? "서버에서 업무 바리스타 연결과 권한을 확인해 주세요."}</p>}
+          </> : <p>{busy ? "작성 담당 확인 중…" : agent?.available ? "담당 설정에서 작성 권한을 배정하세요." : agent?.reason ?? "서버에서 업무 바리스타 연결과 권한을 확인해 주세요."}</p>}
         </> : detail && output ? <>
-          <div className={styles.line}><strong>{output.state === "attached" && !openable ? "원래 카드 확인 필요" : labels[output.state] ?? "결과 확인"}</strong>
+          <div className={styles.line}><strong>{output.kind === "review" ? "검토 결과" : output.state === "attached" && !openable ? "원래 카드 확인 필요" : labels[output.state] ?? "결과 확인"}</strong>
             <button type="button" onClick={() => setDetail(undefined)}>목록으로</button></div>
-          {output.body ? <div data-draft-body="" className={styles.body}>{output.body}</div> :
+          {output.kind === "review" ? <WorkReviewResult run={detail} /> : output.body ? <div data-draft-body="" className={styles.body}>{output.body}</div> :
             <p>초안 본문을 열 수 없습니다. 보관 기간이나 자료 권한을 확인해 주세요.</p>}
           {output.reason && <p className={styles.explain}>{reasons[output.reason] ?? "보드 상태와 자료 버전을 확인해 주세요."}</p>}
           <small>생성 · {output.provider} · {detail.fallback ? "대체 처리" : "대체 처리 없음"}</small>
           {output.evidence.map(ref => <small key={ref.id}>참고 자료 {ref.id} · {ref.revision}판 · {ref.start + 1}–{ref.end}자</small>)}
-          {openable && <button type="button" className={styles.primary} onClick={() => { close(); onOpenCard(openable); }}>문서 열기</button>}
-          {["needs_review", "pending"].includes(output.state) && <>
+          {detail.delivery?.decisions?.map(ref => <small key={ref.id}>참고한 결정 · {ref.id} · {ref.revision}판</small>)}
+          {detail.delivery?.summary && <small>갈래 요약 · {detail.delivery.summary.id} · {detail.delivery.summary.revision}판</small>}
+          {output.kind === "document" && openable && <button type="button" className={styles.primary} onClick={() => { close(); onOpenCard(openable); }}>문서 열기</button>}
+          {output.kind === "document" && ["needs_review", "pending"].includes(output.state) && <>
             <small>다시 연결하면 저장된 초안을 사용합니다. 새로 작성하지 않습니다.</small>
             <button type="button" className={styles.primary} disabled={busy}
               onClick={() => void perform(signal => attach(detail, signal), "update")}>다시 연결</button>
+          </>}
+          {enabled && canReview(props, detail) && <>
+            <WorkMemoryCandidate key={detail.runId} scope={props} run={detail} />
+            <WorkReview key={detail.runId + ":review"} scope={props} parent={detail} version={version} busy={busy}
+              perform={perform} accepted={async signal => {
+                setDetail(undefined); setMessage("검토 요청을 접수했습니다. 작업함에서 의견을 확인하세요.");
+                await refresh(signal, true);
+              }} />
           </>}
         </> : <>
           {initialRunId && !busy && !runs.some(row => row.runId === initialRunId) && <p>이 업무에서 요청한 결과를 찾을 수 없습니다.</p>}
@@ -422,7 +487,9 @@ function Composer(props: Props) {
           {[...runs].sort((a, b) => Number(b.runId === initialRunId) - Number(a.runId === initialRunId)).map(row =>
             <article className={styles.card} key={row.runId} data-current={row.runId === initialRunId}>
               <div className={styles.line}>
-                <strong>{labels[row.output?.state ?? row.status] ?? "작업 상태 확인"}</strong>
+                <strong>{row.operation === "review" ? "검토 · " + (row.status === "succeeded" && row.output?.state === "pending"
+                  ? "의견 도착" : labels[row.output?.state ?? row.status] ?? "상태 확인") :
+                  labels[row.output?.state ?? row.status] ?? "작업 상태 확인"}</strong>
                 {row.output && !row.output.readAt && ["attached", "pending", "needs_review"].includes(row.output.state) &&
                   <span className={styles.badge}>미확인</span>}
                 <small>{new Date(row.createdAt).toLocaleString("ko-KR")}</small>
@@ -430,6 +497,7 @@ function Composer(props: Props) {
               {row.status === "unknown" && <p>전달 여부를 확인할 수 없어 다시 보내지 않았습니다. 기존 작업 상태만 확인합니다.</p>}
               {(row.output?.reason || row.reason) && <small>{reasons[row.output?.reason ?? row.reason!] ?? row.reason}</small>}
               {row.delivery && <small>{row.delivery.provider} · {row.delivery.model} · {row.delivery.bytes.toLocaleString()}바이트</small>}
+              {row.parentRunId && <small>검토 대상 · {row.parentRunId} · {row.parentOutputRevision}판</small>}
               <small>요청 번호 {row.requestId}</small>
               {row.output && row.output.state !== "revoked" && <button type="button" disabled={busy}
                 onClick={() => void perform(signal => showResult(row, signal))}>결과 보기</button>}
@@ -450,118 +518,4 @@ function Composer(props: Props) {
       </footer>
     </dialog>}
   </div>;
-}
-
-function DraftSources({ scope, agent, excerpts, busy, perform, editing, edit, change, assigned }: {
-  scope: DraftScope; agent: WorkBinding; excerpts: WorkExcerpt[]; busy: boolean;
-  perform: (operation: Operation) => Promise<void>; editing: boolean; edit: (value: boolean) => void;
-  change: (value: WorkExcerpt[]) => void; assigned: (value: WorkBinding) => void;
-}) {
-  const { owner, taskId, boardItemId } = scope;
-  const [sources, setSources] = useState<WorkSource[]>([]);
-  const [ids, setIds] = useState<string[]>();
-  const [source, setSource] = useState<WorkSourceText>();
-  const [range, setRange] = useState<WorkRange>();
-  const { agentId, sourceIds } = agent;
-  const options = [...sources, ...sourceIds.filter(id => !sources.some(row => row.id === id)).map(id => ({
-    id, title: "연결 해제된 자료", revision: 0, allowed: false, reason: "배정에서 해제해 주세요.",
-  }))];
-  const changed = ids && (ids.length !== sourceIds.length || ids.some(id => !sourceIds.includes(id)));
-  const eligible = sources.filter(row => row.allowed && row.assigned && sourceIds.includes(row.id) &&
-    !excerpts.some(excerpt => excerpt.id === row.id));
-
-  async function load(signal: AbortSignal) {
-    const rows = await workList<WorkSource>(owner, "/api/work-sources", { taskId, boardItemId, agentId }, signal);
-    signal.throwIfAborted();
-    setSources(rows); setIds(undefined); setSource(undefined); setRange(undefined); edit(true);
-  }
-
-  async function assign(signal: AbortSignal) {
-    if (!ids || !changed) { return; }
-    const binding = await workRequest<WorkBinding>(owner,
-      `/api/work-agents/${encodeURIComponent(agentId)}/bindings/${encodeURIComponent(taskId)}`, {
-        method: "PUT", body: { boardItemId, role: "writer", sourceIds: ids, expectedRevision: agent.bindingRevision }, signal,
-      });
-    signal.throwIfAborted();
-    assigned(binding);
-    await load(signal);
-  }
-
-  function choose(id: string) {
-    setSource(undefined); setRange(undefined);
-    const selected = eligible.find(row => row.id === id);
-    if (!selected) { return; }
-    void perform(async signal => {
-      const query = new URLSearchParams({ taskId, boardItemId, agentId, sourceId: id });
-      const data = await workRequest<WorkSourceText>(owner, `/api/work-sources?${query}`, { signal });
-      signal.throwIfAborted();
-      if (data.id !== id || data.revision !== selected.revision) { throw new Error("자료가 변경되었습니다. 다시 선택해 주세요."); }
-      setSource(data);
-    });
-  }
-
-  const observeRange = useCallback((node: HTMLTextAreaElement | null) => {
-    if (!node || !source) { return; }
-    const select = () => setRange(rawRange(source.content, { start: node.selectionStart, end: node.selectionEnd }));
-    node.addEventListener("select", select);
-    node.addEventListener("selectionchange", select);
-    return () => { node.removeEventListener("select", select); node.removeEventListener("selectionchange", select); };
-  }, [source]);
-  const selection = source && range && safeRange(source.content, range) ? source.content.slice(range.start, range.end) : "";
-  const bytes = byteLength(selection);
-
-  async function preview(signal: AbortSignal) {
-    if (!source || !range || !selection.trim() || bytes > 3000 || excerpts.length >= 5) { return; }
-    const { id, revision, title } = source;
-    const data = await workRequest<{ preview: string; excerptHash: string; excerptId: string }>(owner,
-      "/api/work-excerpts/preview", {
-        method: "POST", body: { taskId, boardItemId, agentId, sourceId: id, sourceRevision: revision, ...range }, signal,
-      });
-    signal.throwIfAborted();
-    if (selection !== data.preview || await workHash(selection) !== data.excerptHash) { throw new Error("자료의 원문을 다시 확인해 주세요."); }
-    signal.throwIfAborted();
-    change([...excerpts, { id, revision, title, ...range, preview: data.preview, excerptId: data.excerptId }]);
-    setSource(undefined); setRange(undefined); edit(false);
-  }
-
-  return <>
-    <div className={styles.line}><strong>참고 발췌 · {excerpts.length}/5</strong>
-      <button type="button" disabled={busy || excerpts.length >= 5} aria-expanded={editing}
-        onClick={() => {
-          if (editing) { setSource(undefined); setIds(undefined); edit(false); }
-          else { void perform(load); }
-        }}><UiIcon name="paperclip" size={15} />{editing ? "자료 선택 닫기" : "자료 선택"}</button></div>
-    {excerpts.map(item => <div className={styles.card} key={item.id}>
-      <div className={styles.line}><small>{item.title} · {item.revision}판</small>
-        <button type="button" aria-label={item.title + " 발췌 제외"} disabled={busy}
-          onClick={() => change(excerpts.filter(row => row.id !== item.id))}><UiIcon name="close" size={14} /></button></div>
-      <div className={styles.body}>{item.preview}</div>
-    </div>)}
-    {editing && <div className={styles.card}>
-      <div className={styles.line}><strong>배정 자료 · {sourceIds.length}</strong>
-        <button type="button" disabled={busy} onClick={() => setIds(ids ? undefined : [...sourceIds])}>자료 배정</button></div>
-      {ids ? <>
-        <small>배정을 바꾸면 진행 중인 작업이 중단될 수 있습니다. 자료는 최대 20개까지 배정할 수 있습니다.</small>
-        {!options.length && <small>업무 보드의 참고 자료 메뉴에서 서버 자료를 먼저 연결하세요.</small>}
-        {options.map(row => <label className={styles.check} key={row.id}>
-          <input type="checkbox" checked={ids.includes(row.id)}
-            disabled={busy || (!ids.includes(row.id) && (!row.allowed || ids.length >= 20))}
-            onChange={event => setIds(event.target.checked ? [...ids, row.id] : ids.filter(id => id !== row.id))} />
-          <span>{row.title} · {row.reason ?? row.revision + "판"}</span>
-        </label>)}
-        <button type="button" disabled={busy || !changed} onClick={() => void perform(assign)}>배정 저장</button>
-      </> : eligible.length ? <>
-        <select aria-label="참고 발췌" value={source?.id ?? ""} disabled={busy} onChange={event => choose(event.target.value)}>
-          <option value="">참고할 자료 선택</option>
-          {eligible.map(row => <option key={row.id} value={row.id}>{row.title} · {row.revision}판</option>)}
-        </select>
-        {source && <>
-          <small>참고할 구간만 선택해 주세요.</small>
-          <textarea aria-label="참고 자료 원문" rows={4} readOnly disabled={busy} value={textareaText(source.content)} ref={observeRange} />
-          <small>{bytes.toLocaleString()} / 3,000바이트</small>
-          <button type="button" disabled={busy || !selection.trim() || bytes > 3000} onClick={() => void perform(preview)}>발췌 미리보기</button>
-        </>}
-      </> : <small>새 자료를 배정하거나 선택 창을 닫고 요청문만 사용할 수 있습니다.</small>}
-    </div>}
-  </>;
 }
