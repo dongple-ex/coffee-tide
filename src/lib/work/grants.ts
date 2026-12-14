@@ -33,11 +33,17 @@ function selected(value: unknown) {
 
 const commonKeys = ["requestId", "operation", "taskId", "boardItemId", "agentId", "threadId", "expectedVersions", "target", "selectedRefs"];
 function request(body: Data) {
-  ensure(body.operation === "revise_document", 403, "UNSUPPORTED_OPERATION", "선택 구간 수정만 요청할 수 있습니다.");
+  ensure(body.operation === "revise_document" || body.operation === "create_document",
+    403, "UNSUPPORTED_OPERATION", "지원하지 않는 업무 요청입니다.");
+  if (body.operation === "create_document") {
+    ensure(!("target" in body) && !("origin" in body), 422, "INVALID_TARGET", "새 초안에는 선택 구간이나 승인 원본을 지정할 수 없습니다.");
+  }
   const versions = exact(body.expectedVersions, ["board", "binding", "policy"]);
   return {
-    requestId: id(body.requestId, 160), operation: body.operation, taskId: id(body.taskId), boardItemId: id(body.boardItemId),
-    agentId: id(body.agentId), threadId: id(body.threadId), target: target(body.target), selectedRefs: selected(body.selectedRefs),
+    requestId: id(body.requestId, 160), taskId: id(body.taskId), boardItemId: id(body.boardItemId),
+    agentId: id(body.agentId), threadId: id(body.threadId), selectedRefs: selected(body.selectedRefs),
+    ...(body.operation === "revise_document" ? { operation: body.operation, target: target(body.target) } as const :
+      { operation: body.operation } as const),
     expectedVersions: { board: integer(versions.board), binding: integer(versions.binding), policy: integer(versions.policy) },
   } as const;
 }
@@ -66,7 +72,7 @@ export async function preview(tx: WorkStore, input: Data) {
 }
 
 function grantReply(grant: Grant) {
-  return { inputGrantId: grant.grant_id, requestId: grant.request_id, scope: "selection",
+  return { inputGrantId: grant.grant_id, requestId: grant.request_id, scope: grant.operation === "revise_document" ? "selection" : "request",
     referenceCount: grant.scope.excerpts.length, consumed: !!grant.consumed_at,
     validForSeconds: grant.consumed_at ? 0 : Math.max(0, Math.ceil((Date.parse(grant.expires_at) - Date.now()) / 1000)) };
 }
@@ -76,8 +82,8 @@ export async function grant(tx: WorkStore, body: Data) {
   exact(body, [...commonKeys, "confirmed", "origin"]);
   ensure(body.confirmed === true, 403, "CONFIRM_REQUIRED", "전송할 범위를 직접 확인해 주세요.");
   const { requestId, selectedRefs, ...scope } = request(body);
-  ensure(body.origin, 403, "ORIGIN_REQUIRED", "선택한 문장이 있는 허용 원본이 필요합니다.");
-  const origin = reference(body.origin);
+  ensure(scope.operation !== "revise_document" || body.origin, 403, "ORIGIN_REQUIRED", "선택한 문장이 있는 허용 원본이 필요합니다.");
+  const origin = scope.operation === "revise_document" ? reference(body.origin) : undefined;
   const digest = fingerprint({ requestId, selectedRefs, ...scope, origin });
   const old = await tx.one("work_input_grants", { request_id: requestId });
   if (old) {
@@ -97,7 +103,9 @@ export async function grant(tx: WorkStore, body: Data) {
     tx.before(integer(token.expires));
     return { ...ref, hash: hashValue(token.hash), tokenHash: sha(row.excerptId) };
   });
-  const approved: RunScope = { ...scope, agentRevision: agent.revision, origin, excerpts };
+  const approved: RunScope = scope.operation === "revise_document"
+    ? { ...scope, agentRevision: agent.revision, origin: found(origin), excerpts }
+    : { ...scope, agentRevision: agent.revision, excerpts };
   await scopeInput(tx, approved);
   const value: Grant = {
     grant_id: randomUUID(), request_id: requestId, operation: scope.operation, fingerprint: digest,
@@ -111,7 +119,7 @@ export async function consume(tx: WorkStore, input: ReturnType<typeof runInput>)
   const approval = found(await tx.one("work_input_grants", { grant_id: input.inputGrantId }));
   const { excerpts, origin, agentRevision, ...scope } = approval.scope;
   const { requestId, selectedRefs, inputGrantId, prompt, ...submitted } = input;
-  ensure(origin && agentRevision && inputGrantId && prompt && approval.request_id === requestId &&
+  ensure((input.operation !== "revise_document" || origin) && agentRevision && inputGrantId && prompt && approval.request_id === requestId &&
     approval.operation === input.operation && !approval.consumed_at && fingerprint(scope) === fingerprint(submitted) &&
     excerpts.length === selectedRefs.length && excerpts.every((excerpt, i) => excerpt.id === selectedRefs[i].id &&
       excerpt.revision === selectedRefs[i].revision && excerpt.tokenHash === sha(selectedRefs[i].excerptId)),

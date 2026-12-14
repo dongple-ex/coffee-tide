@@ -63,7 +63,7 @@ export async function setAgent(tx: WorkStore, agentId: string, body: Data) {
   return agentSummary(agent);
 }
 
-const writerPermissions: Operation[] = ["revise_document"];
+const writerPermissions: Operation[] = ["revise_document", "create_document"];
 
 export async function defaultBinding(tx: WorkStore, input: Data) {
   requireEnabled(tx.owner);

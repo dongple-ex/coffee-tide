@@ -3,7 +3,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { workEntry, type WorkEntry } from "@/app/hooks/useWorkEditorSession";
 import type { WorkBindings } from "@/lib/canvas/workCommit";
-import { workList } from "@/lib/work/client";
+import { WorkDraftComposer } from "./WorkDraftComposer";
+import { workList, type WorkRun } from "@/lib/work/client";
 import { WorkDocumentEditor } from "./WorkDocumentEditor";
 import { WorkRecovery, GuestBoardPicker } from "./WorkRecovery";
 import type { CanvasDocument } from "@/lib/canvas/types";
@@ -20,6 +21,7 @@ import styles from "./WorkCanvasView.module.css";
 interface Props extends WorkBindings {
   pushEndpoint?: string | null;
   initialTaskId: string;
+  initialRun?: WorkRun;
   documents: CanvasDocument[];
   onClose: () => void;
   onGeneralEditor: (copy?: CanvasDocument) => void;
@@ -78,14 +80,22 @@ function SourceLink({ owner, taskId, boardItemId, onLink }: {
 export function WorkCanvasView(props: Props) {
   const { tasks, items, ownerScope, enabled, documents, onSave, onClose } = props;
   const modal = useRef<HTMLDialogElement>(null);
+  const [mounted, setMounted] = useState(false);
   const memoryKey = "ct_work_view:" + ownerScope;
   const [taskId, setTaskId] = useState(() => {
     if (props.initialTaskId) { return props.initialTaskId; }
     try { return sessionStorage.getItem(memoryKey) ?? ""; } catch { return ""; }
   });
-  const [selectedParent, setSelectedParent] = useState("");
+  const [selectedParent, setSelectedParent] = useState(props.initialRun?.boardItemId ?? "");
   const [overview, setOverview] = useState(false);
-  const [entry, setEntry] = useState<WorkEntry>();
+  const [entry, setEntry] = useState<WorkEntry | undefined>(() => {
+    const run = props.initialRun;
+    if (!run?.target || run.operation !== "revise_document") { return; }
+    const item = items.find(row => row.id === run.boardItemId) as WorkspaceItem | undefined;
+    const card = item && readBoard(item)?.cards.find(row => row.id === run.target?.cardId && row.document?.id === run.target?.documentId && !row.archived);
+    if (item && card) { return workEntry(ownerScope, item, card); }
+  });
+  const [linkedRun, setLinkedRun] = useState(props.initialRun);
   const returnTo = useRef<string | null>(null);
   const { onEditorChange } = props;
   useLayoutEffect(() => {
@@ -114,11 +124,13 @@ export function WorkCanvasView(props: Props) {
   useEffect(() => {
     const element = modal.current!;
     element.showModal();
-    return () => element.close();
+    const frame = requestAnimationFrame(() => setMounted(true));
+    return () => { cancelAnimationFrame(frame); element.close(); };
   }, []);
 
   function select(id: string) {
     setTaskId(id);
+    setLinkedRun(undefined);
     setSelectedParent("");
     setOverview(false);
     setNotice("");
@@ -299,12 +311,29 @@ export function WorkCanvasView(props: Props) {
             }} />}
         </div> : !valid ? <div className={styles.empty} role="alert">이 캔버스의 형식을 확인할 수 없습니다. 원본을 내보내 보관해 주세요.</div>
           : <CardSpace key={parent.id} board={valid} editable={editable} commit={commit} onLink={() => choose("document")}
-              onEdit={card => { setTool(undefined); setEntry(workEntry(ownerScope, parent, card)); }} />}
+              onEdit={card => { setTool(undefined); setLinkedRun(undefined); setEntry(workEntry(ownerScope, parent, card)); }} />}
+        {mounted && !entry && valid && parent && task && editable && <WorkDraftComposer key={"draft:" + parent.id}
+          owner={ownerScope} taskId={taskId} boardItemId={parent.id} version={parent.version}
+          pushEndpoint={props.pushEndpoint} initialRunId={linkedRun?.boardItemId === parent.id && linkedRun.operation === "create_document" ? linkedRun.runId : undefined}
+          onBoard={async item => {
+            if (item.id !== parent.id || readBoard(item)?.taskId !== taskId || item.version < parent.version ||
+                !await props.acceptServerBoard?.(item)) { return false; }
+            props.onConfirmed?.(parent, item);
+            return true;
+          }}
+          onOpenCard={id => {
+            const card = valid.cards.find(row => row.id === id && row.document && !row.archived);
+            if (!card) { setError("최신 카드 위치를 동기화한 뒤 다시 열어 주세요."); return; }
+            setTool(undefined);
+            setLinkedRun(undefined);
+            setEntry(workEntry(ownerScope, parent, card));
+          }} />}
       </>}
     </dialog>
-    {entry && <WorkDocumentEditor key={entry.sessionEpoch} entry={entry} bindings={props} pushEndpoint={props.pushEndpoint}
-      onWindow={next => props.onWindow?.(next)} onSwitch={setEntry} onGeneral={props.onGeneralEditor}
-      onReturn={cardId => { returnTo.current = cardId; setEntry(undefined); }} />}
+    {mounted && entry && <WorkDocumentEditor key={entry.sessionEpoch} entry={entry} bindings={props} pushEndpoint={props.pushEndpoint}
+      openBarista={linkedRun?.operation === "revise_document"}
+      onWindow={next => props.onWindow?.(next)} onSwitch={next => { setLinkedRun(undefined); setEntry(next); }} onGeneral={props.onGeneralEditor}
+      onReturn={cardId => { returnTo.current = cardId; setLinkedRun(undefined); setEntry(undefined); }} />}
     </>
   );
 }

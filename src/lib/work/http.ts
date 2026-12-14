@@ -2,6 +2,7 @@ import "server-only";
 import { after, NextResponse } from "next/server";
 import { requireSupabaseUser } from "../supabase/server";
 import { processRequests } from "./executor";
+import { recoverDocuments } from "./attach";
 import { ensure, WorkError, type Data } from "./protocol";
 import { WorkProviderError } from "./provider";
 import { purgeExpired } from "./runs";
@@ -36,24 +37,39 @@ function pending(data: unknown): boolean {
   return "status" in data && ["queued", "claimed", "running"].includes(String(data.status));
 }
 
+function waitingDocuments(data: unknown): string[] {
+  if (!data || typeof data !== "object") { return []; }
+  if ("items" in data && Array.isArray(data.items)) { return data.items.flatMap(waitingDocuments); }
+  const { runId, output } = data as { runId?: string; output?: { kind: string; state: string } };
+  return runId && output?.kind === "document" && output.state === "pending" ? [runId] : [];
+}
+
 export async function workRoute<T>(request: Request,
   handler: (tx: WorkStore, body: Data, queued: number) => Promise<T>,
   options: { status?: number; process?: boolean; clean?: boolean } = {}) {
-  try {
-    const auth = await requireSupabaseUser();
-    ensure(auth.ok && request.headers.get("x-ct-owner") === auth.user.id, 401, "SESSION_CHANGED", "계정을 다시 확인해 주세요.");
-    ensure(request.headers.get("sec-fetch-site") !== "cross-site", 403, "INVALID_ORIGIN", "같은 앱에서 요청해 주세요.");
-    const owner = auth.user.id;
-    const body = await read(request);
+  return withWorkSession(request, async (owner, body) => {
     const { value, board } = await transaction(owner, (tx, limits) => handler(tx, body, limits.queued_count));
-    if (options.process && pending(value)) { after(() => processRequests(owner)); }
+    if (options.process) {
+      if (pending(value)) { after(() => processRequests(owner)); }
+      const waiting = waitingDocuments(value);
+      if (waiting.length) { after(() => recoverDocuments(owner, waiting)); }
+    }
     if (options.clean) {
       after(async () => {
         try { await transaction(owner, purgeExpired); }
         catch (error) { console.warn("[work] retention", error instanceof WorkError ? error.code : "UNAVAILABLE"); }
       });
     }
-    return reply(board ? { ...value, board } : value, options.status);
+    return board ? { ...value, board } : value;
+  }, options.status);
+}
+
+export async function withWorkSession(request: Request, handler: (owner: string, data: Data) => Promise<unknown>, status = 200) {
+  try {
+    const auth = await requireSupabaseUser();
+    ensure(auth.ok && request.headers.get("x-ct-owner") === auth.user.id, 401, "SESSION_CHANGED", "계정을 다시 확인해 주세요.");
+    ensure(request.headers.get("sec-fetch-site") !== "cross-site", 403, "INVALID_ORIGIN", "같은 앱에서 요청해 주세요.");
+    return reply(await handler(auth.user.id, await read(request)), status);
   } catch (error) {
     if (error instanceof WorkError) {
       return reply({ error: error.message, code: error.code, retryable: error.retryable }, error.status);

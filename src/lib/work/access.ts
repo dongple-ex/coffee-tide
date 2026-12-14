@@ -8,6 +8,7 @@ import { safeRange } from "../canvas/workEditorText";
 import { ensure, found, literal, POLICY_VERSION, sha, WorkError, type Data } from "./protocol";
 import { available, type WorkStore } from "./store";
 import type { Reference, RunScope, Selection, Source } from "./records";
+import { prepareWorkInput } from "./provider";
 
 export async function taskBoard(tx: WorkStore, taskId: string, boardItemId: string) {
   await tx.load([taskId, boardItemId]);
@@ -99,29 +100,48 @@ export async function currentSelection(tx: WorkStore, ctx: Assignment, target: S
   return { card, document: card.document, text };
 }
 
-export async function scopeInput(tx: WorkStore, scope: RunScope, check: "before" | "decision" | "read" = "before") {
+export async function scopeInput(tx: WorkStore, scope: RunScope, check: "before" | "decision" | "read" | "finish" = "before") {
   const ctx = await assignment(tx, scope.taskId, scope.boardItemId, scope.agentId);
   const versions = scope.expectedVersions;
   ensure(ctx.agent.role === "writer" && ctx.binding.permissions.includes(scope.operation), 403, "ROLE_FORBIDDEN",
     "이 담당이 처리할 수 없는 요청입니다.");
   ensure(versions.policy === POLICY_VERSION && ctx.binding.revision === versions.binding &&
     ctx.agent.revision === scope.agentRevision, 409, "ASSIGNMENT_CHANGED", "담당이나 자료 배정이 바뀌었습니다. 범위를 다시 확인해 주세요.");
-  if (check === "before") {
+  if (check === "before" || (check === "finish" && scope.operation === "revise_document")) {
     ensure(ctx.item.version === versions.board, 409, "REVISION_CHANGED", "서버의 보드 버전을 확인해 주세요.");
   }
-  await tx.load([scope.origin.id, ...scope.excerpts.map(ref => ref.id)]);
-  const selection = await sourceText(tx, ctx, scope.origin, "origin");
-  ensure(sha(selection) === scope.target.selectionHash, 409, "ORIGIN_CHANGED", "허용 원본과 선택한 문장이 다릅니다.");
-  const selected = check === "read" ? null : await currentSelection(tx, ctx, scope.target);
-  if (selected) {
-    ensure(selected.text === selection, 409, "ORIGIN_CHANGED", "허용 원본에서 같은 문장을 선택해 주세요.");
+  await tx.load([...(scope.origin ? [scope.origin.id] : []), ...scope.excerpts.map(ref => ref.id)]);
+  let selected = null;
+  let selection = "";
+  if (scope.operation === "revise_document") {
+    selection = await sourceText(tx, ctx, scope.origin, "origin");
+    ensure(sha(selection) === scope.target.selectionHash, 409, "ORIGIN_CHANGED", "허용 원본과 선택한 문장이 다릅니다.");
+    if (check !== "read") {
+      selected = await currentSelection(tx, ctx, scope.target);
+      ensure(selected.text === selection, 409, "ORIGIN_CHANGED", "허용 원본에서 같은 문장을 선택해 주세요.");
+    }
   }
-  const references = await Promise.all(scope.excerpts.map(async ref => {
-    const text = await sourceText(tx, ctx, ref, "reference");
+  const references = [];
+  let changed = false;
+  for (const ref of scope.excerpts) {
+    const item = await allowedSource(tx, ctx, ref.id, "reference");
+    if (item.version !== ref.revision) {
+      ensure(scope.operation === "create_document" && check !== "before", 409, "SOURCE_CHANGED", "참고 자료가 바뀌었습니다. 다시 선택해 주세요.");
+      changed = true;
+      continue;
+    }
+    const text = slice(item.content, ref);
     ensure(sha(text) === ref.hash, 409, "SOURCE_CHANGED", "확인한 참고 자료가 달라졌습니다.");
-    return { id: ref.id, revision: ref.revision, text };
-  }));
-  return { ctx, selected, selection, references };
+    references.push({ id: ref.id, revision: ref.revision, text });
+  }
+  return { ctx, selected, selection, references, changed };
+}
+
+export async function approvedRequest(tx: WorkStore, scope: RunScope, prompt: string) {
+  const { selection, references } = await scopeInput(tx, scope);
+  return prepareWorkInput(scope.operation === "revise_document"
+    ? { operation: scope.operation, prompt, references, selection }
+    : { operation: scope.operation, prompt, references });
 }
 
 export function recoverableDenial(error: unknown): string {

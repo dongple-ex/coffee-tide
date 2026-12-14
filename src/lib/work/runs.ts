@@ -1,12 +1,12 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
-import { currentSelection, recoverableDenial, scopeInput, taskBoard } from "./access";
+import { approvedRequest, currentSelection, recoverableDenial, scopeInput, taskBoard } from "./access";
+import { documentKeys } from "./attach";
 import { consume, runInput } from "./grants";
 import { DAY, ensure, exact, fingerprint, found, id, integer, pageQuery, requireEnabled, revisionMatches, type Data } from "./protocol";
 import type { Output, Run, Stored } from "./records";
 import { available, type WorkStore } from "./store";
 import { workDestination } from "./notify";
-import { prepareWorkInput } from "./provider";
 
 function brief(run: Run) {
   return { runId: run.run_id, requestId: run.request_id, status: run.status, revision: run.revision };
@@ -25,8 +25,7 @@ export async function enqueue(tx: WorkStore, input: Data, queued: number) {
   }
   ensure(queued < 5, 429, "QUEUE_FULL", "대기 중인 요청이 5건입니다. 요청문을 보존했습니다.");
   const scope = await consume(tx, request);
-  const { selection, references } = await scopeInput(tx, scope);
-  prepareWorkInput({ operation: scope.operation, prompt: request.prompt, selection, references });
+  await approvedRequest(tx, scope, request.prompt);
   const notification = await workDestination(tx.owner, request.requestId, pushEndpoint);
   const value: Run = {
     run_id: randomUUID(), task_id: scope.taskId, board_item_id: scope.boardItemId, agent_id: scope.agentId,
@@ -59,9 +58,11 @@ export async function cancelRun(tx: WorkStore, runId: string, input: Data) {
 
 async function visibleState(tx: WorkStore, run: Stored<Run>, output: Output) {
   if (Date.parse(output.expires_at) <= Date.now()) { return "expired"; }
+  if (output.state === "revoked") { return "revoked"; }
   try {
-    const { ctx } = await scopeInput(tx, run.scope, "read");
-    if (output.state === "pending") { await currentSelection(tx, ctx, run.scope.target); }
+    const { ctx, changed } = await scopeInput(tx, run.scope, "read");
+    if (output.kind === "document" && changed && output.state !== "attached") { return "needs_review"; }
+    if (output.state === "pending" && run.scope.target) { await currentSelection(tx, ctx, run.scope.target); }
     return output.state;
   } catch (error) {
     const reason = recoverableDenial(error);
@@ -69,20 +70,25 @@ async function visibleState(tx: WorkStore, run: Stored<Run>, output: Output) {
   }
 }
 
-export async function describeRun(tx: WorkStore, run: Stored<Run>, detail: boolean) {
-  await taskBoard(tx, run.task_id, run.board_item_id);
+export async function describeRun(tx: WorkStore, run: Stored<Run>, detail: boolean, includeBoard = false) {
+  const { item } = await taskBoard(tx, run.task_id, run.board_item_id);
   const output = run.status === "succeeded" ? await tx.one("work_agent_outputs", { run_id: run.run_id }) : undefined;
   const state = output ? await visibleState(tx, run, output) : null;
   const hidden = !state || ["revoked", "expired", "stale"].includes(state);
   const receipt = detail && output?.decision_id
     ? await tx.one("work_request_receipts", { operation: "decision", request_id: output.decision_id }) : undefined;
+  const attachment = output?.kind === "document" && state === "attached"
+    ? await tx.one("work_request_receipts", { operation: "attach", request_id: run.run_id }) : undefined;
   const delivery = run.delivery && hidden ? { ...run.delivery, references: [] } : run.delivery;
   return {
     ...brief(run), taskId: run.task_id, boardItemId: run.board_item_id, threadId: run.thread_id, agentId: run.agent_id,
     operation: run.operation, createdAt: run.created_at, startedAt: run.started_at, finishedAt: run.finished_at,
     cancelRequestedAt: run.cancel_requested_at, reason: run.reason ?? undefined, target: run.scope.target,
     delivery, fallback: false, receipt: receipt?.receipt,
+    board: detail && includeBoard && attachment ? item : undefined,
     output: output ? {
+      ...(attachment ? { ...documentKeys(run.run_id), boardVersion: attachment.revision } : {}),
+      reason: state === "needs_review" ? run.reason ?? "SOURCE_CHANGED" : undefined,
       kind: output.kind, revision: output.revision, state, provider: output.provider, expiresAt: output.expires_at,
       readAt: output.read_at ? new Date(output.read_at).toISOString() : undefined, appliedAt: output.applied_at ? new Date(output.applied_at).toISOString() : undefined, decisionId: output.decision_id ?? undefined,
       evidence: hidden ? [] : output.evidence, body: hidden || !detail ? undefined : output.body,
@@ -90,8 +96,8 @@ export async function describeRun(tx: WorkStore, run: Stored<Run>, detail: boole
   };
 }
 
-export async function runDetail(tx: WorkStore, runId: string) {
-  return describeRun(tx, found(await tx.one("work_agent_runs", { run_id: runId })), true);
+export async function runDetail(tx: WorkStore, runId: string, includeBoard = false) {
+  return describeRun(tx, found(await tx.one("work_agent_runs", { run_id: runId })), true, includeBoard);
 }
 
 export async function runList(tx: WorkStore, input: Data) {

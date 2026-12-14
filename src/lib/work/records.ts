@@ -1,7 +1,7 @@
 import type { WorkRange } from "../canvas/workEditorText";
 import type { prepareWorkInput } from "./provider";
 
-export type Operation = "revise_document";
+export type Operation = "revise_document" | "create_document";
 export type Role = "writer";
 export type RunStatus = "queued" | "claimed" | "running" | "succeeded" | "cancelled" | "failed" | "discarded" | "unknown";
 export interface Agent {
@@ -43,18 +43,16 @@ export interface Selection extends WorkRange {
   documentHash: string;
   selectionHash: string;
 }
-export interface RunScope {
+export type RunScope = {
   taskId: string;
   boardItemId: string;
   agentId: string;
   threadId: string;
-  operation: Operation;
   expectedVersions: { board: number; binding: number; policy: number };
   agentRevision: number;
-  target: Selection;
-  origin: Reference;
   excerpts: Excerpt[];
-}
+} & ({ operation: "revise_document"; target: Selection; origin: Reference } |
+  { operation: "create_document"; target?: never; origin?: never });
 export interface Grant {
   grant_id: string;
   request_id: string;
@@ -91,12 +89,12 @@ export interface Run {
 export interface Output {
   run_id: string;
   revision: number;
-  kind: "proposal";
+  kind: "proposal" | "document";
   expires_at: string;
   provider: string;
   body: string | null;
   evidence: Reference[];
-  state: "pending" | "accepted" | "dismissed" | "stale" | "revoked" | "expired";
+  state: "pending" | "attached" | "needs_review" | "accepted" | "dismissed" | "stale" | "revoked" | "expired";
   decision_id: string | null;
   applied_at: string | null;
   read_at: string | null;

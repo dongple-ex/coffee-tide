@@ -92,7 +92,8 @@ import { resolveWorkspaceOwner, saveBoardSnapshot } from "@/lib/canvas/workspace
 import { isWorkCanvasItem, readBoard, snapshotDocument } from "@/lib/canvas/workCanvas";
 import { documentEqual } from "@/lib/canvas/workEditor";
 import { purgeWorkData } from "@/lib/canvas/workDrafts";
-import { clearWorkPanelSession } from "@/lib/work/client";
+import { WorkRunRecovery } from "./components/canvas/WorkRunRecovery";
+import { clearWorkPanelSession, type WorkRun } from "@/lib/work/client";
 import { purgeWorkspaceDb } from "@/lib/browser/workspaceDb";
 import { getSyncConflictFields } from "@/lib/sync/merge";
 import type { WorkspaceItem } from "@/lib/data/contracts";
@@ -367,7 +368,8 @@ export default function Home() {
   const documentScope = workspaceOwner?.id ?? "guest";
   const workspaceEpoch = useMemo(() => ({ owner: documentScope }), [documentScope]);
   const currentWorkspace = useRef(workspaceEpoch);
-  const [workCanvas, setWorkCanvas] = useState<{ taskId: string; owner: string }>();
+  const [workCanvas, setWorkCanvas] = useState<{ taskId: string; owner: string; run?: WorkRun }>();
+  const [workHydration, setWorkHydration] = useState<typeof workspaceEpoch>();
   const [workEditing, setWorkEditing] = useState(false);
   const [workPopup, setWorkPopup] = useState<Window | null>(null);
   const openWorkCanvas = (taskId: string) => setWorkCanvas({ taskId, owner: documentScope });
@@ -647,6 +649,8 @@ export default function Home() {
   const [isArchiveOpen, setIsArchiveOpen] = useState(false);
   const [showReflectionModal, setShowReflectionModal] = useState(false);
   const [archiveBusy, setArchiveBusy] = useState(false);
+  const archiveSource = useRef(canvasDocs);
+  useLayoutEffect(() => { archiveSource.current = canvasDocs; }, [canvasDocs]);
   const [archiveRefreshToken, setArchiveRefreshToken] = useState(0);
 
   // 👑 Lv.5 소울메이트 전용 일일 회고 & 정시 퇴근 리포트 모달 수신 리스너
@@ -703,24 +707,38 @@ export default function Home() {
       const result = await archiveCanvasDocument(document, {
         saveToDrive: driveBackupEnabled,
         ownerScope: userScope ?? "guest",
+        ownerId: documentScope,
       });
       if (currentWorkspace.current !== workspaceEpoch) { return; }
+      setArchiveRefreshToken((current) => current + 1);
+      if (documentScope !== "guest" && !result.locations.cloud) {
+        showToast(result.locations.drive
+          ? "Drive에 저장했습니다. 완료·보관을 다시 누르면 검색 인덱스만 재시도합니다."
+          : "기기에 보관했습니다. 연결을 확인하고 완료·보관을 다시 눌러 주세요.");
+        return;
+      }
+      if (documentScope !== "guest" && driveBackupEnabled && !result.locations.drive && result.driveStatus !== "not_connected") {
+        showToast(result.driveStatus === "auth_expired"
+          ? "검색 인덱스는 저장했습니다. Google을 다시 연결한 뒤 완료·보관을 눌러 주세요."
+          : "검색 인덱스는 저장했습니다. 완료·보관을 다시 누르면 Drive만 재시도합니다.");
+        return;
+      }
+      const latest = archiveSource.current.find(candidate => candidate.id === document.id);
+      if (!latest || !documentEqual(latest, document) || archiveSource.current !== canvasDocs) {
+        showToast("요청한 버전을 보관했습니다. 이후 편집한 문서는 그대로 유지합니다.");
+        return;
+      }
       const remaining = canvasDocs.filter((candidate) => candidate.id !== document.id);
       setCanvasDocs(remaining);
       setActiveCanvasDoc(remaining[0] ?? null);
       saveDocuments(remaining, remaining[0]?.id ?? null);
       setIsCanvasOpen(false);
-      setArchiveRefreshToken((current) => current + 1);
       showToast(
         result.locations.drive
           ? "완료 문서 원문을 Google Drive에 보관하고 검색 인덱스를 동기화했습니다."
           : result.locations.cloud
           ? result.driveStatus === "not_connected"
             ? "검색 인덱스는 클라우드에 저장했습니다. Google Drive를 연결하면 다음 완료 문서부터 원문도 Drive에 보관합니다."
-            : result.driveStatus === "auth_expired"
-            ? "검색 인덱스는 저장했습니다. Drive 원문 보관을 다시 사용하려면 Google을 재연결해 주세요."
-            : result.driveStatus === "failed"
-            ? "검색 인덱스는 저장했지만 Drive 원문 보관은 실패했습니다. 잠시 후 다시 완료 처리해 주세요."
             : "완료 문서를 이 기기와 클라우드 아카이브에 저장했습니다."
           : "완료 문서를 이 기기의 아카이브에 저장했습니다. 클라우드 연결 전까지 이 기기에서 검색할 수 있습니다."
       );
@@ -729,7 +747,7 @@ export default function Home() {
     } finally {
       setArchiveBusy(false);
     }
-  }, [archiveBusy, canvasDocs, driveBackupEnabled, showToast, userScope, saveDocuments, workspaceEpoch]);
+  }, [archiveBusy, canvasDocs, driveBackupEnabled, showToast, userScope, documentScope, saveDocuments, workspaceEpoch]);
 
   const handleOpenArchivedDocument = useCallback((archive: KnowledgeArchiveDocument) => {
     const restored: CanvasDocument = {
@@ -2210,6 +2228,7 @@ export default function Home() {
           });
         }
         cloudHydratedScopeRef.current = targetScope;
+        setWorkHydration(workspaceEpoch);
         void syncAffectionProfilesFromServer();
       });
     };
@@ -2223,7 +2242,7 @@ export default function Home() {
         cloudHydrationStartedScopeRef.current = null;
       }
     };
-  }, [activeHydrationScope, applyCloudState, buildLocalSettingsPayload, phase, fetchUserData, syncUserData]);
+  }, [activeHydrationScope, applyCloudState, buildLocalSettingsPayload, phase, fetchUserData, syncUserData, workspaceEpoch]);
 
   useEffect(() => {
     if (phase !== "ready" || cloudHydratedScopeRef.current !== activeHydrationScope) return;
@@ -3681,6 +3700,15 @@ export default function Home() {
         </div>
       )}
 
+      {phase === "ready" && workHydration === workspaceEpoch && documentScope !== "guest" &&
+        <WorkRunRecovery owner={documentScope} onError={showToast} onOpen={run => {
+          if (currentWorkspace.current !== workspaceEpoch || !canvasEnabled || isCanvasOpen || workCanvas ||
+              !workflowItems.some(task => task.id === run.taskId)) {
+            showToast("작업 중인 화면을 유지했습니다. 원래 업무에서 결과를 확인해 주세요.");
+            return;
+          }
+          setWorkCanvas({ taskId: run.taskId, owner: documentScope, run });
+        }} />}
       {phase === "ready" && <AiJobRecovery key={userScope} scope={userScope ?? "guest"} canOpenCanvas={canvasEnabled} onOpen={(job) => {
         const result = job.result || {};
         if (job.kind === "canvas") {
@@ -4958,6 +4986,7 @@ export default function Home() {
           ownerScope={documentScope}
           pushEndpoint={pushEndpoint}
           initialTaskId={workCanvas.taskId}
+          initialRun={workCanvas.run}
           tasks={workflowItems}
           items={manualItems}
           documents={canvasDocs}

@@ -1,10 +1,11 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
-import { scopeInput } from "./access";
+import { approvedRequest, scopeInput } from "./access";
 import { DAY, requireEnabled, WorkError, workEnabled } from "./protocol";
-import { prepareWorkInput, WorkProviderError } from "./provider";
+import { WorkProviderError } from "./provider";
 import type { Reference, Run } from "./records";
 import { runDetail, terminal } from "./runs";
+import { recoverDocuments } from "./attach";
 import { notifyWork } from "./notify";
 import { transaction, type WorkStore } from "./store";
 
@@ -60,8 +61,7 @@ async function beforeSend(tx: WorkStore, worker: Run, queued: number) {
     requireEnabled(tx.owner);
     tx.before(row.lease_until!);
     tx.before(Date.parse(row.created_at) + DAY);
-    const input = await scopeInput(tx, row.scope);
-    const prepared = prepareWorkInput({ operation: row.operation, selection: input.selection, references: input.references, prompt: row.prompt! });
+    const prepared = await approvedRequest(tx, row.scope, row.prompt!);
     const running: Run = {
       ...row, status: "running", started_at: new Date().toISOString(), delivery: prepared.delivery,
       lease_until: new Date(Date.now() + LEASE).toISOString(), revision: row.revision + 1,
@@ -91,11 +91,12 @@ export async function finish(owner: string, worker: Run, reply: { text: string }
   return (await transaction(owner, async tx => {
     const row = await tx.one("work_agent_runs", { run_id: worker.run_id });
     if (!current(row, worker, "running")) { return false; }
+    let changed = false;
     let discard = row.cancel_requested_at ? "CANCELLED_AFTER_SEND" : "";
     if (!discard) {
       try {
         requireEnabled(owner);
-        await scopeInput(tx, row.scope);
+        changed = (await scopeInput(tx, row.scope, "finish")).changed;
       } catch (error) {
         discard = failure(error);
         tx.discardInput();
@@ -110,11 +111,11 @@ export async function finish(owner: string, worker: Run, reply: { text: string }
       tx.put("work_agent_runs", terminal(row, reply.unknown ? "unknown" : "failed", reply.failure));
       return false;
     }
-    const evidence: Reference[] = [row.scope.origin, ...row.scope.excerpts.map(({ id, revision, start, end }) => ({ id, revision, start, end }))];
-    tx.put("work_agent_runs", terminal(row, "succeeded", null));
+    const evidence: Reference[] = [...(row.scope.origin ? [row.scope.origin] : []), ...row.scope.excerpts.map(({ id, revision, start, end }) => ({ id, revision, start, end }))];
+    tx.put("work_agent_runs", terminal(row, "succeeded", changed ? "SOURCE_CHANGED" : null));
     tx.put("work_agent_outputs", {
-      run_id: row.run_id, revision: 1, kind: "proposal", expires_at: new Date(Date.now() + DAY).toISOString(),
-      provider: row.delivery!.provider, body: reply.text, evidence, state: "pending", decision_id: null, applied_at: null, read_at: null,
+      run_id: row.run_id, revision: 1, kind: row.operation === "create_document" ? "document" : "proposal", expires_at: new Date(Date.now() + DAY).toISOString(),
+      provider: row.delivery!.provider, body: reply.text, evidence, state: changed ? "needs_review" : "pending", decision_id: null, applied_at: null, read_at: null,
     });
     return true;
   })).value;
@@ -140,9 +141,12 @@ export async function execute(owner: string, worker: Run) {
     const stored = await finish(owner, running, reply);
     clearInterval(heartbeat);
     if (stored) {
+      if (running.operation === "create_document") { await recoverDocuments(owner, [running.run_id]); }
       await notifyWork(owner, running, async () => {
         const { value } = await transaction(owner, tx => runDetail(tx, running.run_id));
-        return value.status === "succeeded" && value.output?.state === "pending" && !value.output.readAt;
+        const output = value.output;
+        if (value.status !== "succeeded" || !output || output.readAt) { return false; }
+        return output.kind === "document" ? output.state === "attached" || output.state === "needs_review" : output.state === "pending";
       });
     }
     return stored;

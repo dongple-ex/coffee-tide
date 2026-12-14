@@ -16,7 +16,7 @@ export async function decide(tx: WorkStore, runId: string, body: Data) {
   const prior = await tx.one("work_request_receipts", key);
   const run = found(await tx.one("work_agent_runs", { run_id: runId }));
   const scope = run.scope;
-  ensure(run.status === "succeeded" && run.operation === "revise_document", 409, "NOT_PROPOSAL", "수정 제안만 수락할 수 있습니다.");
+  ensure(run.status === "succeeded" && run.operation === "revise_document" && scope.operation === "revise_document", 409, "NOT_PROPOSAL", "수정 제안만 수락할 수 있습니다.");
   if (prior) {
     ensure(prior.fingerprint === digest && prior.target_id === runId, 409, "REQUEST_KEY_REUSED", "이미 사용한 결정 번호입니다.");
     await taskBoard(tx, run.task_id, run.board_item_id);

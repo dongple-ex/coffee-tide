@@ -80,8 +80,10 @@ export interface WorkRun {
     references: { id: string; revision: number; truncated: boolean }[];
   } | null;
   fallback: boolean;
+  board?: import("../data/contracts").WorkspaceItem;
   output?: {
-    kind: "proposal"; revision: number; state: string; provider: string; body?: string; readAt?: string;
+    cardId?: string; documentId?: string; boardVersion?: number; reason?: string;
+    kind: "proposal" | "document"; revision: number; state: string; provider: string; body?: string; readAt?: string;
     expiresAt: string; evidence: SourceRange[]; decisionId?: string;
   };
 }

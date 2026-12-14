@@ -113,6 +113,21 @@ describe("업무와 일반 대화의 입력 분리", () => {
     expect(calls[1].body).not.toMatch(/WORK_|OTHER_TASK/);
   });
 
+  it("새 문서의 전송 오류가 나도 일반 대화·CLI·다른 모델로 요청을 넘기지 않는다", async () => {
+    vi.stubEnv("COPILOT_AI_PROVIDER", "gemini");
+    status = 503;
+    const request = { operation: "create_document" as const, prompt: work.prompt, references: work.references,
+      title: otherTask.title, items: [otherTask], history: talk.history, memory: work.memory };
+    await expect(prepareWorkInput(request).send()).rejects.toMatchObject({ code: "PROVIDER_UNKNOWN", unknownOutcome: true });
+    expect(calls.map(call => call.channel)).toEqual(["kanana"]);
+    expect(userPayload(0)).toEqual({ prompt: work.prompt, references: [work.references[0].text] });
+    expect(calls[0].body).not.toMatch(/OTHER_TASK|TALK_|WORK_MEMORY|WORK_SELECTION|WORK_SOURCE_ID/);
+    for (const path of [copilot.generateCopilotReply, desktop.askTerminalAi, browser.runChromeCanaryPrompt,
+      conversation.conversationFallback, rules.copilotBriefing, knowledge.searchKnowledge, gemini.askCopilot]) {
+      expect(path).not.toHaveBeenCalled();
+    }
+  });
+
   it.each([200, 429, 503])("업무 호출에서 일반 대화·CLI·검색·브라우저 AI·대체 응답을 사용하지 않는다 (HTTP %i)", async code => {
     vi.stubEnv("COPILOT_AI_PROVIDER", "gemini");
     status = code;

@@ -9,7 +9,7 @@ import { ensure, found, WorkError, type Data } from "./protocol";
 
 type Table = keyof Tables;
 interface Change { table: Table; op: "put" | "delete"; row: object }
-interface BoardWrite { id: string; version: number; attributes: object; cardId: string; documentId: string }
+interface BoardWrite { id: string; version: number; attributes: object; cardId: string; documentId: string; attachRunId?: string }
 interface Limits { revision: number; queued_count: number; active_run_id: string | null }
 
 export function available<T>(result: { data: T; error: unknown }): NonNullable<T> {
@@ -99,10 +99,10 @@ export class WorkStore {
     this.changes.push({ table, op: "delete", row: key });
   }
 
-  writeBoard(item: WorkspaceItem, cardId: string, documentId: string, expected = item.version) {
+  writeBoard(item: WorkspaceItem, cardId: string, documentId: string, expected = item.version, attachRunId?: string) {
     ensure(!this.board && this.items.has(item.id) && item.attributes);
     this.rebased = expected !== item.version;
-    this.board = { id: item.id, version: item.version, attributes: item.attributes, cardId, documentId };
+    this.board = { id: item.id, version: item.version, attributes: item.attributes, cardId, documentId, attachRunId };
   }
 
   async finish() {

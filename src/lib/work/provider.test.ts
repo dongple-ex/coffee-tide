@@ -9,7 +9,7 @@ const model = "kakaocorp/kanana-2-1.3b-instruct";
 const key = randomBytes(32).toString("base64url");
 const answer = "12월 22일";
 const success = { choices: [{ finish_reason: "stop", message: { role: "assistant", content: answer } }] };
-const input = (): WorkInput => ({
+const input = (): Extract<WorkInput, { operation: "revise_document" }> => ({
   operation: "revise_document", prompt: "  날짜를 고쳐 줘.\r\n", selection: "📦 12월 20일 ",
   references: [
     { id: "원본B", revision: 2, text: "공백과 줄바꿈 유지\r\n" },
@@ -79,6 +79,42 @@ describe("업무용 카나나 실행기", () => {
     expect(JSON.parse(messages[1].content)).toEqual({
       prompt: original.prompt, selection: original.selection, references: original.references.map(r => r.text).reverse(),
     });
+  });
+
+  it.each([0, 1])("새 문서의 입력에는 직접 요청과 사용자가 고른 발췌 %i개만 들어간다", async count => {
+    const privateText = randomBytes(12).toString("hex");
+    const refs = [{ id: privateText, revision: 4, text: "납품일은 22일입니다.", title: privateText }].slice(0, count);
+    const request = {
+      operation: "create_document" as const, prompt: "  안내문을 작성해 주세요.\r\n", references: refs,
+      taskId: privateText, title: privateText, history: [privateText], body: privateText, tools: [privateText],
+    };
+    const { delivery, send } = prepareWorkInput(request);
+    expect(requestCount).toBe(0);
+    expect(delivery.selectionBytes).toBe(0);
+    expect(delivery.references).toEqual(refs.map(({ id, revision }) => ({ id, revision, truncated: false })));
+    await expect(send()).resolves.toBe(answer);
+    await expect(send()).rejects.toMatchObject({ code: "ALREADY_SENT" });
+    expect(requestCount).toBe(1);
+    expect(authorized).toBe(true);
+    expect(delivery.bytes).toBe(Buffer.byteLength(wire));
+    expect(wire.includes(privateText) || wire.includes("selection") || wire.includes(key)).toBe(false);
+    const { messages, ...params } = JSON.parse(wire);
+    expect(params).toEqual({ model, stream: false, max_tokens: 256, temperature: 0.2 });
+    expect(messages.map((entry: { role: string }) => entry.role)).toEqual(["system", "user"]);
+    expect(JSON.parse(messages[1].content)).toEqual({ prompt: request.prompt, references: refs.map(ref => ref.text) });
+  });
+
+  it("새 문서에 선택 구간이나 원본을 섞은 요청과 입력 한도 초과를 전송 전에 차단한다", () => {
+    const request = { operation: "create_document" as const, prompt: "안내문 작성", references: [] };
+    for (const patch of [{ selection: "본문" }, { selection: "" }, { selection: null }, { origin: {} }, { target: {} }]) {
+      expect(() => prepareWorkInput({ ...request, ...patch } as WorkInput)).toThrow(expect.objectContaining({ code: "INVALID_INPUT" }));
+    }
+    vi.stubEnv("KANANA_MAX_INPUT_BYTES", "2048");
+    const bytes = prepareWorkInput(request).delivery.bytes;
+    const prompt = request.prompt + "a".repeat(2048 - bytes);
+    expect(prepareWorkInput({ ...request, prompt }).delivery.bytes).toBe(2048);
+    expect(() => prepareWorkInput({ ...request, prompt: prompt + "!" })).toThrow(expect.objectContaining({ code: "INPUT_TOO_LARGE" }));
+    expect(requestCount).toBe(0);
   });
 
   it("전송 함수를 동시에 실행하고 다시 호출해도 실제 전송은 한 번이다", async () => {

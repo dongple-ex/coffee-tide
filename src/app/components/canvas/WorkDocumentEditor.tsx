@@ -28,6 +28,7 @@ type Layer = "menu" | "list" | "history" | "archive" | "split" | "compare" | "ge
 interface Position { range: WorkRange; scroll: number; focus: "title" | "body"; }
 interface Props {
   entry: WorkEntry;
+  openBarista?: boolean;
   pushEndpoint?: string | null;
   bindings: WorkBindings;
   onReturn: (cardId: string) => void;
@@ -55,8 +56,9 @@ export function WorkDocumentEditor(props: Props) {
   useLayoutEffect(() => {
     const dialog = host.current!;
     dialog.showModal();
-    return () => dialog.close();
-  }, []);
+    const frame = props.openBarista ? requestAnimationFrame(() => setBarista(true)) : 0;
+    return () => { cancelAnimationFrame(frame); dialog.close(); };
+  }, [props.openBarista]);
 
   const editor = <EditorSurface {...props} session={session} readPosition={readPosition} rememberPosition={rememberPosition} popup={popup}
     external={external} move={setPopup} barista={barista} setBarista={setBarista} preview={preview} setPreview={setPreview} layer={layer} setLayer={setLayer} />;
