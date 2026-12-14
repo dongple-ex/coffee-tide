@@ -79,7 +79,7 @@ doc/
 
 ## 최근 기능·운영 문서
 
-- [업무 캔버스와 문서 에디터 개발 안내](./23-work-canvas-editor/README.md) · [통합 설계](./23-work-canvas-editor/INTEGRATION.md) · [업무 에이전트 설계](./23-work-canvas-editor/SPEC.md) · [HTML 시안](./23-work-canvas-editor/CoffeeTide-Canvas-Flow.html) (제품 적용 전)
+- [업무 캔버스와 문서 에디터 개발 안내](./23-work-canvas-editor/README.md) · [1~3단계 개발 기준](./23-work-canvas-editor/STAGES-1-3.md) · [통합 설계](./23-work-canvas-editor/INTEGRATION.md) · [업무 에이전트 설계](./23-work-canvas-editor/SPEC.md) · [HTML 시안](./23-work-canvas-editor/CoffeeTide-Canvas-Flow.html) (제품 적용 전)
 
 - [웹 미니카드·데스크톱 연결·왼쪽 Shift 두 번](./20-desktop-barista-mini-card.md)
 - [대화형 업무 조작·후보 선택·외부 저장 범위](./21-conversational-task-actions.md)
