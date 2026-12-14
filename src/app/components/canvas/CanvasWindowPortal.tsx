@@ -11,6 +11,7 @@ interface Props {
   /** 브라우저가 팝업을 차단해 창을 열지 못했을 때 호출된다 */
   onBlocked?: () => void;
   onWindowChange?: (window: Window | null) => void;
+  windowName?: string;
   children: React.ReactNode;
 }
 
@@ -51,7 +52,7 @@ function syncTheme(target: Window) {
  * 자식 요소를 브라우저의 별도 창에 렌더링하는 포털이다.
  * PC(일반 뷰)에서 캔버스를 모달보다 훨씬 넓은 작업 공간으로 사용하기 위해 쓴다.
  */
-export function CanvasWindowPortal({ title, onClose, onBlocked, onWindowChange, children }: Props) {
+export function CanvasWindowPortal({ title, onClose, onBlocked, onWindowChange, windowName = WINDOW_NAME, children }: Props) {
   // 마운트 지점을 먼저 만들어 두고 별도 창이 열린 뒤에 그 창으로 옮긴다.
   // 이렇게 하면 창이 준비되었는지를 상태로 관리하지 않아도 되므로 불필요한 재렌더링이 발생하지 않는다.
   const [mountNode] = useState<HTMLElement | null>(() => {
@@ -84,7 +85,7 @@ export function CanvasWindowPortal({ title, onClose, onBlocked, onWindowChange, 
 
     const externalWindow = window.open(
       "",
-      WINDOW_NAME,
+      windowName,
       `popup=yes,width=${width},height=${height},left=${left},top=${top},resizable=yes,scrollbars=yes`
     );
 
@@ -159,7 +160,7 @@ export function CanvasWindowPortal({ title, onClose, onBlocked, onWindowChange, 
       externalWindow.close();
     };
     // 창은 마운트 시점에 한 번만 열어야 하므로 마운트 지점 외의 의존성은 두지 않는다.
-  }, [mountNode]);
+  }, [mountNode, windowName]);
 
   // 창이 열린 직후와 문서 제목이 바뀔 때마다 별도 창의 제목 표시줄을 갱신한다.
   useEffect(() => {

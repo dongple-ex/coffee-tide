@@ -1,6 +1,10 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { workEntry, type WorkEntry } from "@/app/hooks/useWorkEditorSession";
+import type { WorkBindings } from "@/lib/canvas/workCommit";
+import { WorkDocumentEditor } from "./WorkDocumentEditor";
+import { WorkRecovery, GuestBoardPicker } from "./WorkRecovery";
 import type { CanvasDocument } from "@/lib/canvas/types";
 import type { WorkspaceItem } from "@/lib/data/contracts";
 import type { UnifiedData } from "@/lib/types/unified";
@@ -12,19 +16,16 @@ import { loadCanvasDocsFromLS, loadLegacyCanvasDocsFromLS } from "@/lib/ai/canva
 import { UiIcon, type UiIconName } from "../UiIcon";
 import styles from "./WorkCanvasView.module.css";
 
-interface Props {
-  ownerScope: string;
+interface Props extends WorkBindings {
   initialTaskId: string;
-  tasks: UnifiedData[];
-  items: UnifiedData[];
   documents: CanvasDocument[];
-  enabled: boolean;
-  onSave: (previous: WorkspaceItem | undefined, next: WorkspaceItem) => void;
   onClose: () => void;
-  onGeneralEditor: () => void;
+  onGeneralEditor: (copy?: CanvasDocument) => void;
+  onEditorChange?: (active: boolean) => void;
+  onWindow?: (next: Window | null) => void;
 }
 
-type Tool = "document" | "link" | "note" | "checklist" | "connect" | "events" | "export";
+type Tool = "document" | "link" | "note" | "checklist" | "connect" | "events" | "export" | "recover";
 const kinds: Record<WorkCard["kind"], [string, UiIconName]> = {
   document: ["업무 문서", "clipboard"], link: ["참고 자료", "link"], note: ["메모", "pencil"],
   task: ["업무", "tasks"], checklist: ["체크리스트", "check"], asset: ["기기 파일", "paperclip"],
@@ -48,6 +49,20 @@ export function WorkCanvasView(props: Props) {
   });
   const [selectedParent, setSelectedParent] = useState("");
   const [overview, setOverview] = useState(false);
+  const [entry, setEntry] = useState<WorkEntry>();
+  const returnTo = useRef<string | null>(null);
+  const { onEditorChange } = props;
+  useLayoutEffect(() => {
+    onEditorChange?.(!!entry);
+    if (!entry && returnTo.current !== null) {
+      const root = modal.current;
+      const card = Array.from(root?.querySelectorAll<HTMLButtonElement>("[data-document-card]") ?? [])
+        .find(el => el.dataset.documentCard === returnTo.current);
+      const field = card ?? root?.querySelector<HTMLSelectElement>('select[aria-label="업무 선택"]');
+      field?.focus({ preventScroll: true });
+      returnTo.current = null;
+    }
+  }, [entry, onEditorChange]);
   const [tool, setTool] = useState<Tool>();
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
@@ -127,8 +142,9 @@ export function WorkCanvasView(props: Props) {
   }
 
   return (
-    <dialog ref={modal} className={styles.canvas} aria-label="업무 캔버스" onCancel={event => {
+    <><dialog ref={modal} className={styles.canvas} aria-label="업무 캔버스" onCancel={event => {
       event.preventDefault();
+      if (entry) { return; }
       if (tool) { choose(tool); } else { onClose(); }
     }}>
       <header className={styles.top}>
@@ -169,18 +185,23 @@ export function WorkCanvasView(props: Props) {
           {valid && <span className={styles.stats}>카드 {cardCount}개　·　연결 {valid.links.length}개</span>}
           <div className={styles.tools}>
             {editable && <>
+              <button type="button" className={styles.primary} onClick={() => {
+                if (parent) { setTool(undefined); setEntry(workEntry(ownerScope, parent)); }
+              }}><UiIcon name="plus" />새 문서</button>
               <button type="button" aria-expanded={tool === "document"} onClick={() => choose("document")}><UiIcon name="paperclip" />문서 연결</button>
               <button type="button" aria-expanded={tool === "note"} onClick={() => choose("note")}><UiIcon name="pencil" />메모</button>
               <button type="button" aria-expanded={tool === "checklist"} onClick={() => choose("checklist")}><UiIcon name="tasks" />체크</button>
               <button type="button" aria-expanded={tool === "link"} onClick={() => choose("link")}><UiIcon name="bookmark" />링크</button>
               <button type="button" disabled={cardCount < 2} aria-expanded={tool === "connect"} onClick={() => choose("connect")}><UiIcon name="link" />연결</button>
             </>}
+            {valid && <button type="button" aria-expanded={tool === "recover"} onClick={() => choose("recover")}><UiIcon name="inbox" />기기 보관함</button>}
             {valid && <button type="button" aria-expanded={tool === "events"} onClick={() => choose("events")}><UiIcon name="timer" />작업 기록</button>}
             {(parent || ownerScope === "guest") && <button type="button" aria-expanded={tool === "export"} onClick={() => choose("export")}><UiIcon name="download" />내보내기</button>}
           </div>
         </div>
         {tool && <div className={styles.toolbox} key={tool}>
-          {tool === "export" ? <>
+          {tool === "recover" && parent ? <WorkRecovery ownerScope={ownerScope} parent={parent} enabled={editable}
+            onOpen={next => { setTool(undefined); setEntry(next); }} /> : tool === "export" ? <>
             {parent && <button type="button" onClick={() => download("coffeeTide-canvas", parent)}>캔버스 JSON 저장</button>}
             {ownerScope === "guest" && <button type="button" onClick={() => {
               const legacy = loadLegacyCanvasDocsFromLS();
@@ -199,7 +220,7 @@ export function WorkCanvasView(props: Props) {
                   {doc.title || "제목 없음"} · {new Date(doc.updatedAt).toLocaleString("ko-KR")}
                 </option>)}
               </select>
-              <button type="button" onClick={props.onGeneralEditor}>기존 편집기 열기</button>
+              <button type="button" onClick={() => props.onGeneralEditor()}>기존 편집기 열기</button>
             </> : tool === "connect" ? ["from", "to"].map((key, index) => (
               <select key={key} name={key} required aria-label={index ? "도착 카드" : "시작 카드"} defaultValue="">
                 <option value="">{index ? "도착 카드" : "시작 카드"}</option>
@@ -226,14 +247,26 @@ export function WorkCanvasView(props: Props) {
             onSave(undefined, createBoardItem(task, items));
             select(task.id);
           })}>캔버스 만들기</button>}
+          {!parents.length && enabled && ownerScope !== "guest" && <GuestBoardPicker key={task.id}
+            task={task} ownerScope={ownerScope} items={items} onCommit={item => {
+              onSave(undefined, item);
+              select(task.id);
+              setNotice("이 기기에 사본 저장");
+            }} />}
         </div> : !valid ? <div className={styles.empty} role="alert">이 캔버스의 형식을 확인할 수 없습니다. 원본을 내보내 보관해 주세요.</div>
-          : <CardSpace key={parent.id} board={valid} editable={editable} commit={commit} onLink={() => choose("document")} />}
+          : <CardSpace key={parent.id} board={valid} editable={editable} commit={commit} onLink={() => choose("document")}
+              onEdit={card => { setTool(undefined); setEntry(workEntry(ownerScope, parent, card)); }} />}
       </>}
     </dialog>
+    {entry && <WorkDocumentEditor key={entry.sessionEpoch} entry={entry} bindings={props}
+      onWindow={next => props.onWindow?.(next)} onSwitch={setEntry} onGeneral={props.onGeneralEditor}
+      onReturn={cardId => { returnTo.current = cardId; setEntry(undefined); }} />}
+    </>
   );
 }
 
-function CardSpace({ board, editable, commit, onLink }: {
+function CardSpace({ board, editable, commit, onLink, onEdit }: {
+  onEdit: (card: WorkCard) => void;
   board: WorkBoard;
   editable: boolean;
   commit: (change: (board: WorkBoard) => WorkBoard) => void;
@@ -303,7 +336,7 @@ function CardSpace({ board, editable, commit, onLink }: {
               </div>
               <h3>{card.title || "제목 없음"}</h3>
               <p>{card.document?.content || card.body || (card.asset ? "원본이 저장된 기기에서 확인하세요." : card.url)}</p>
-              {card.document && <button type="button" className={styles.primary} onClick={() => setPreview(card.id)}>문서 열기　→</button>}
+              {card.document && <button type="button" className={styles.primary} data-document-card={card.id} onClick={() => onEdit(card)}>문서 열기　→</button>}
               {card.kind === "note" && <button type="button" onClick={() => setPreview(card.id)}>메모 보기</button>}
               {card.url && /^https?:\/\//i.test(card.url) && <a href={card.url} target="_blank" rel="noopener noreferrer">원문 열기 ↗</a>}
               {card.kind === "checklist" && <label><input type="checkbox" checked={card.checked ?? false} disabled={!editable}

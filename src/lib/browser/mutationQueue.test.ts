@@ -1,12 +1,16 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WorkspaceItem } from "../data/contracts";
 import type { SyncMutation } from "../sync/contracts";
-import { flushMutationQueue } from "./mutationQueue";
-import { idbGetMutations, idbSaveItems, idbSaveConflict, idbRemoveMutations, idbDeleteItems } from "./workspaceDb";
+import { flushMutationQueue, queueMutation } from "./mutationQueue";
+import {
+  idbGetMutations, idbSaveItems, idbSaveConflict, idbRemoveMutations, idbDeleteItems,
+  idbGetItems, idbGetConflicts, idbSaveMutation,
+} from "./workspaceDb";
 
 vi.mock("./workspaceDb", () => ({
   idbGetMutations: vi.fn(), idbSaveItems: vi.fn(), idbSaveConflict: vi.fn(),
-  idbRemoveMutations: vi.fn(), idbDeleteItems: vi.fn(),
+  idbGetItems: vi.fn(async () => []), idbGetConflicts: vi.fn(async () => []), idbSaveMutation: vi.fn(),
+  idbRemoveMutations: vi.fn(), idbDeleteItems: vi.fn(), idbGetMeta: vi.fn(async () => "device"),
 }));
 
 const timestamp = "2026-12-14T00:00:00.000Z";
@@ -93,5 +97,91 @@ describe("업무 캔버스 응답 대조", () => {
     const result = await flushMutationQueue("usr_a", [task]);
     expect(result.duplicateCount).toBe(1);
     expect(idbSaveItems).toHaveBeenCalledWith("usr_a", [serverItem]);
+  });
+});
+
+describe("보드의 전송과 늦은 응답", () => {
+  const edited = { ...board, title: "최신 입력" };
+  const update: SyncMutation = { ...pending, operation: "update", baseVersion: 1 };
+
+  it("대기 변경을 합칠 때 최신 입력과 최초 버전을 보존한다", async () => {
+    vi.mocked(idbGetMutations).mockResolvedValue([update]);
+    const merged = await queueMutation("usr_a", board.id, "update", 9, edited);
+    expect(merged).toMatchObject({ inputRevision: 2, baseVersion: 1, payload: edited });
+    expect(idbSaveMutation).toHaveBeenCalledWith("usr_a", merged, edited);
+  });
+
+  it("응답이 도착할 때 같은 변경 ID의 입력이 바뀌었으면 새 입력을 지우지 않는다", async () => {
+    vi.mocked(idbGetMutations).mockResolvedValue([update]);
+    vi.stubGlobal("fetch", async () => {
+      vi.mocked(idbGetMutations).mockResolvedValue([{ ...update, payload: edited }]);
+      return Response.json({ results: [{ mutationId: pending.mutationId, status: "applied", serverItem: { ...board, version: 2 } }] });
+    });
+    const result = await flushMutationQueue("usr_a", [board]);
+    expect(result.appliedCount).toBe(0);
+    expect(idbRemoveMutations).not.toHaveBeenCalled();
+    expect(idbSaveItems).not.toHaveBeenCalled();
+  });
+
+  it("대기열보다 최근에 저장된 별도 보드 사본을 이전 응답으로 교체하지 않는다", async () => {
+    vi.mocked(idbGetMutations).mockResolvedValue([update]);
+    vi.mocked(idbGetItems).mockResolvedValue([{ ...edited, version: 3 }]);
+    vi.stubGlobal("fetch", async () => Response.json({
+      results: [{ mutationId: pending.mutationId, status: "applied", serverItem: { ...board, version: 2 } }],
+    }));
+    const result = await flushMutationQueue("usr_a", [board]);
+    expect(result.appliedCount).toBe(0);
+    expect(idbSaveItems).not.toHaveBeenCalled();
+    expect(idbRemoveMutations).not.toHaveBeenCalled();
+  });
+
+  it("저장소에만 남은 기존 업무 보드의 삭제 요청도 전송하지 않는다", async () => {
+    vi.mocked(idbGetMutations).mockResolvedValue([{ ...update, operation: "delete", payload: undefined }]);
+    vi.mocked(idbGetItems).mockResolvedValue([board]);
+    const network = vi.fn();
+    vi.stubGlobal("fetch", network);
+    const result = await flushMutationQueue("usr_a", []);
+    expect(result.rejectedCount).toBe(1);
+    expect(network).not.toHaveBeenCalled();
+    expect(idbDeleteItems).not.toHaveBeenCalled();
+  });
+
+  it("이미 충돌한 보드는 서버에 다시 보내지 않는다", async () => {
+    vi.mocked(idbGetMutations).mockResolvedValue([update]);
+    vi.mocked(idbGetConflicts).mockResolvedValue([{ itemId: board.id, localItem: board, serverItem: edited, detectedAt: timestamp, resolved: false }]);
+    const network = vi.fn();
+    vi.stubGlobal("fetch", network);
+    const result = await flushMutationQueue("usr_a", [board]);
+    expect(result.conflictCount).toBe(1);
+    expect(network).not.toHaveBeenCalled();
+    expect(idbRemoveMutations).not.toHaveBeenCalled();
+  });
+
+  it("응답 유실 후 전송을 시작한 입력과 변경 번호를 유지한다", async () => {
+    vi.mocked(idbGetMutations).mockResolvedValue([update]);
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("network")));
+    const result = await flushMutationQueue("usr_a", [board]);
+    expect(result.deferredCount).toBe(1);
+    expect(idbSaveMutation).toHaveBeenCalledWith("usr_a", { ...update, dispatched: true });
+    expect(idbRemoveMutations).not.toHaveBeenCalled();
+    expect(idbSaveItems).not.toHaveBeenCalled();
+  });
+});
+
+describe("확인된 보드만 재전송", () => {
+  const checked: SyncMutation = { ...pending, operation: "update", baseVersion: 1 };
+  it.each([
+    { ...checked, mutationId: "newer-change" },
+    { ...checked, payload: { ...board, title: "추가 입력" } },
+    { ...checked, baseVersion: 2 },
+  ])("전송 직전 변경 번호·본문·기준 버전이 달라지면 보류한다 (%#)", async changed => {
+    vi.mocked(idbGetMutations).mockResolvedValue([changed]);
+    const network = vi.fn();
+    vi.stubGlobal("fetch", network);
+    const result = await flushMutationQueue("usr_a", [board], "a", board.id, () => true, checked);
+    expect(result.deferredCount).toBe(1);
+    expect(network).not.toHaveBeenCalled();
+    expect(idbSaveMutation).not.toHaveBeenCalled();
+    expect(idbRemoveMutations).not.toHaveBeenCalled();
   });
 });

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { canChangeWorkDocument } from "@/lib/canvas/workAccess";
 import { boardFits, isWorkCanvasItem, readBoard } from "@/lib/canvas/workCanvas";
 import { requireSupabaseUser } from "@/lib/supabase/server";
 import { mapUnifiedItemFromDb, mapUnifiedItemToDbRow } from "@/lib/data/mappers";
@@ -169,7 +170,8 @@ export async function POST(req: NextRequest) {
           }
           const serverItem = mapUnifiedItemFromDb(data);
           const existing = readBoard(serverItem);
-          if (!existing || serverItem.version !== targetVersion || existing.taskId !== board.taskId || existing.createdAt !== board.createdAt) {
+          if (!existing || serverItem.version !== targetVersion || existing.taskId !== board.taskId || existing.createdAt !== board.createdAt
+              || !await canChangeWorkDocument(supabase, user.id, itemId, existing, board)) {
             results.push({ mutationId, status: "conflict", serverItem });
             continue;
           }

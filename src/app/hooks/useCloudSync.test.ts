@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { createBoardItem, readBoard } from "@/lib/canvas/workCanvas";
 import type { WorkspaceItem } from "@/lib/data/contracts";
 import { idbGetItems, idbGetMutations, idbReplaceItems, idbSaveConflict } from "@/lib/browser/workspaceDb";
-import { queueMutation } from "@/lib/browser/mutationQueue";
+import { flushMutationQueue, queueMutation } from "@/lib/browser/mutationQueue";
 import { useCloudSync } from "./useCloudSync";
 
 const stateChanges = vi.hoisted(() => vi.fn());
@@ -138,5 +138,121 @@ describe("업무 캔버스 동기화", () => {
     await sync.syncUserData([task]);
     expect(queueMutation).not.toHaveBeenCalledWith("usr_a", board.id, "delete", expect.anything());
     expect(idbReplaceItems).toHaveBeenCalledWith("usr_a", expect.arrayContaining([board]));
+  });
+});
+
+describe("캔버스 저장 대기열 등록", () => {
+  it("게스트는 명시 저장으로도 동기화 대기열을 만들지 않는다", async () => {
+    const sync = syncFor("guest");
+    const registered = vi.fn();
+    expect((await sync.syncBoard(board, { ...board, title: "변경" }, registered)).status).toBe("rejected");
+    expect(registered).not.toHaveBeenCalled();
+    expect(queueMutation).not.toHaveBeenCalled();
+    expect(network).not.toHaveBeenCalled();
+  });
+
+  it("저장소가 거부하면 등록 완료와 서버 전송을 알리지 않는다", async () => {
+    const sync = syncFor("usr_a", "account-a");
+    await sync.pullChanges([board]);
+    vi.mocked(idbGetItems).mockResolvedValue([board]);
+    vi.mocked(queueMutation).mockRejectedValueOnce(new Error("저장 공간 부족"));
+    const registered = vi.fn();
+    const result = await sync.syncBoard(board, { ...board, title: "수정" }, registered);
+    expect(result).toEqual({ status: "rejected", error: "저장 공간 부족" });
+    expect(registered).not.toHaveBeenCalled();
+    expect(flushMutationQueue).not.toHaveBeenCalled();
+  });
+
+  it("서버에서 삭제된 보드는 남아 있는 화면 사본으로 다시 만들지 않는다", async () => {
+    const sync = syncFor("usr_a", "account-a");
+    network.mockResolvedValueOnce(Response.json({
+      changes: [], tombstones: [{ id: board.id, version: 4, deletedAt: board.created_at }], hasMore: false,
+    }));
+    expect(await sync.pullChanges([board])).toEqual([]);
+    await sync.syncUserData([board]);
+    const registered = vi.fn();
+    expect((await sync.syncBoard(board, board, registered)).status).toBe("rejected");
+    expect(registered).not.toHaveBeenCalled();
+    expect(queueMutation).not.toHaveBeenCalled();
+    expect(idbReplaceItems).toHaveBeenLastCalledWith("usr_a", []);
+  });
+
+  it("대기 변경과 다른 서버 사본을 확인 없이 채택하지 않는다", async () => {
+    const sync = syncFor("usr_a", "account-a");
+    vi.mocked(idbGetItems).mockResolvedValue([board]);
+    vi.mocked(idbGetMutations).mockResolvedValue([{
+      mutationId: "pending", itemId: board.id, deviceId: "device", payload: board, operation: "update",
+      baseVersion: 1, clientCreatedAt: board.created_at,
+    }]);
+    expect(await sync.acceptServerBoard({ ...board, version: 2, title: "서버 변경" })).toBe(false);
+    expect(idbReplaceItems).not.toHaveBeenCalled();
+    expect(queueMutation).not.toHaveBeenCalled();
+  });
+});
+
+describe("같은 업무의 복구 사본", () => {
+  it("보드 본문이 다른 같은 버전의 두 사본을 저장 시각만으로 덮어쓰지 않는다", async () => {
+    const sync = syncFor("usr_a", "account-a");
+    const latest = { ...board, title: "기기의 다른 원본", updatedAt: "2099-10-15T14:00:00.000Z" };
+    vi.mocked(idbGetItems).mockResolvedValue([latest]);
+    const initial = { items: [board], widgets: [], rules: [], dismissedIds: [] };
+    expect(await sync.fetchUserData(initial)).toEqual(initial);
+    await sync.syncUserData(initial);
+    expect(network).not.toHaveBeenCalled();
+    expect(idbReplaceItems).not.toHaveBeenCalled();
+    expect(queueMutation).not.toHaveBeenCalled();
+    expect(stateChanges).toHaveBeenCalledWith(expect.stringContaining("두 사본을 확인해 주세요"));
+  });
+
+  it("서버에서 한 항목의 복사본과 삭제 기록이 함께 오면 삭제 기록이 우선한다", async () => {
+    const sync = syncFor("usr_a", "account-a");
+    network.mockResolvedValueOnce(Response.json({
+      changes: [board], tombstones: [{ id: board.id, version: 4, deletedAt: board.created_at }], hasMore: false,
+    }));
+    expect(await sync.pullChanges([])).toEqual([]);
+    expect(idbReplaceItems).toHaveBeenCalledWith("usr_a", []);
+    expect(queueMutation).not.toHaveBeenCalled();
+  });
+});
+
+describe("네트워크 오류 후 명시적 문서 재시도", () => {
+  const next = { ...board, title: "지연된 입력" };
+  const pending = {
+    mutationId: "same-change", deviceId: "device", itemId: board.id, operation: "update" as const,
+    payload: next, baseVersion: board.version, clientCreatedAt: board.created_at, inputRevision: 1,
+  };
+  const accepted = { ...next, version: board.version + 1 };
+  const failed = { sentCount: 1, appliedCount: 0, duplicateCount: 0, rejectedCount: 0, conflictCount: 0, conflicts: [], deferredCount: 1 };
+
+  it("현재 서버 보드를 확인한 재시도는 같은 변경만 전송하고 일반 항목은 선 조회를 기다린다", async () => {
+    const sync = syncFor("usr_a", "account-a");
+    await sync.pullChanges([board]);
+    vi.mocked(idbGetItems).mockResolvedValue([board]);
+    vi.mocked(queueMutation).mockResolvedValue(pending);
+    vi.mocked(flushMutationQueue).mockResolvedValueOnce(failed).mockResolvedValueOnce({
+      ...failed, deferredCount: 0, appliedCount: 1,
+      outcomes: [{ sent: pending, reply: { mutationId: pending.mutationId, status: "applied", serverItem: accepted }, newerPending: false }],
+    });
+    const registered = vi.fn();
+    expect(await sync.syncBoard(board, next, registered)).toEqual({ status: "queued" });
+    vi.mocked(idbGetItems).mockResolvedValue([next]);
+    vi.mocked(idbGetMutations).mockResolvedValue([pending]);
+    await sync.flushQueue([task, next]);
+    expect(flushMutationQueue).toHaveBeenCalledTimes(1);
+    expect(await sync.syncBoard(board, next, registered)).toEqual({ status: "applied", serverItem: accepted });
+    expect(vi.mocked(flushMutationQueue).mock.calls.at(-1)?.[3]).toBe(board.id);
+    await sync.flushQueue([task]);
+    expect(flushMutationQueue).toHaveBeenCalledTimes(2);
+  });
+
+  it("재접속 조회가 먼저 같은 입력을 수락했으면 새 변경을 만들지 않는다", async () => {
+    const sync = syncFor("usr_a", "account-a");
+    await sync.pullChanges([board]);
+    vi.mocked(idbGetItems).mockResolvedValue([accepted]);
+    const registered = vi.fn();
+    expect(await sync.syncBoard(board, next, registered)).toEqual({ status: "applied", serverItem: accepted });
+    expect(registered).not.toHaveBeenCalled();
+    expect(queueMutation).not.toHaveBeenCalled();
+    expect(flushMutationQueue).not.toHaveBeenCalled();
   });
 });

@@ -143,3 +143,7 @@
   .bar > label select { max-width: 76vw; }
   .canvas { font-size: 13px; }
 }
+.recovery { display: grid; gap: 10px; text-align: left; max-height: 60dvh; overflow: auto; max-width: 100%; padding: 8px; }
+.recovery summary { cursor: pointer; }
+.recovery pre { margin: 8px 0; max-height: 30dvh; white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; font: inherit; }
+.recovery button { margin-block: 5px; }
