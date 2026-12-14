@@ -30,10 +30,10 @@ vi.mock("@/lib/browser/mutationQueue", () => ({
   queueMutation: vi.fn(), flushMutationQueue: vi.fn(async () => ({ conflictCount: 0, rejectedCount: 0 })),
 }));
 
-function syncFor(scope: string, ownerId?: string) {
+function syncFor(scope: string, ownerId?: string, applyRefresh?: Parameters<typeof useCloudSync>[3]) {
   let sync!: ReturnType<typeof useCloudSync>;
   function Probe() {
-    sync = useCloudSync(scope, ownerId);
+    sync = useCloudSync(scope, ownerId, undefined, applyRefresh);
     return null;
   }
   renderToStaticMarkup(createElement(Probe));
@@ -254,5 +254,144 @@ describe("네트워크 오류 후 명시적 문서 재시도", () => {
     expect(registered).not.toHaveBeenCalled();
     expect(queueMutation).not.toHaveBeenCalled();
     expect(flushMutationQueue).not.toHaveBeenCalled();
+  });
+});
+
+describe("전경 감시 권한", () => {
+  it("두 번째 동기화에서 권한이 사라지면 전송 대기 변경이 있어도 감시 요청을 보내지 않는다", async () => {
+    const sync = syncFor("usr_a", "account-a");
+    const sent = { mutationId: "source-change", itemId: "source", deviceId: "device", operation: "update" as const,
+      payload: { ...task, id: "source", itemType: "note" as const }, baseVersion: 1, clientCreatedAt: board.created_at };
+    vi.stubGlobal("window", { dispatchEvent: vi.fn() });
+    vi.stubGlobal("document", { hidden: false });
+    const seen: unknown[] = [];
+    let enabled = true;
+    network.mockImplementation(async (url: string, init: RequestInit) => {
+      if (url === "/api/work-watches/check") {
+        seen.push(JSON.parse(String(init.body)));
+        return Response.json({ items: [], failed: 0, nextCursor: null });
+      }
+      return Response.json({ changes: [sent.payload], tombstones: [], hasMore: false },
+        { headers: enabled ? { "x-ct-work-watches": "1" } : {} });
+    });
+    await sync.pullChanges([sent.payload]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(seen).toEqual([{ reason: "resume" }]);
+    enabled = false;
+    vi.mocked(idbGetMutations).mockResolvedValue([sent]);
+    vi.mocked(flushMutationQueue).mockResolvedValueOnce({
+      sentCount: 2, appliedCount: 1, duplicateCount: 0, rejectedCount: 1, conflictCount: 0, conflicts: [],
+      outcomes: [{ sent, reply: { mutationId: sent.mutationId, status: "applied" }, newerPending: false }],
+    });
+    await sync.pullChanges([sent.payload]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(flushMutationQueue).toHaveBeenCalledTimes(1);
+    expect(seen).toEqual([{ reason: "resume" }]);
+  });
+});
+
+describe("재접속 뒤 감시 대상 원본 보존", () => {
+  const source: WorkspaceItem = { ...task, id: "ref", itemType: "reference", attributes: {}, version: 4, content: "4판" };
+  const server = { ...source, version: 5, content: "5판" };
+  const removed = { ...source, id: "removed" };
+  const added = { ...server, id: "added" };
+
+  function reconnect() {
+    const local = [source, removed];
+    vi.mocked(idbGetItems).mockResolvedValue(local);
+    network.mockResolvedValueOnce(Response.json({
+      changes: [server, added], tombstones: [{ id: removed.id, version: 5, deletedAt: source.created_at }], hasMore: false,
+    }));
+    return local;
+  }
+
+  it("다른 설정 저장이 복귀 전 화면을 다시 보내도 서버에서 추가·수정·삭제한 원본을 되돌리지 않는다", async () => {
+    const sync = syncFor("usr_a", "account-a");
+    const local = reconnect();
+    const latest = await sync.retrySync();
+    expect(latest).toEqual([server, added]);
+    vi.mocked(idbGetItems).mockResolvedValue(latest);
+    await sync.syncUserData(local);
+    expect(queueMutation).not.toHaveBeenCalled();
+    expect(idbReplaceItems).toHaveBeenLastCalledWith("usr_a", [server, added]);
+    await sync.syncUserData(latest);
+    await sync.syncUserData([{ ...server, content: "직접 편집" }, added]);
+    expect(queueMutation).toHaveBeenCalledExactlyOnceWith("usr_a", source.id, "update", 5, expect.objectContaining({ content: "직접 편집" }));
+  });
+
+  it("일반 동기화 조회 후 화면 반영보다 설정 저장이 빠른 경우에도 원본을 보호한다", async () => {
+    const sync = syncFor("usr_a", "account-a");
+    const local = reconnect();
+    const latest = await sync.pullChanges(local);
+    vi.mocked(idbGetItems).mockResolvedValue(latest);
+    await sync.syncUserData(local);
+    expect(queueMutation).not.toHaveBeenCalled();
+    expect(idbReplaceItems).toHaveBeenLastCalledWith("usr_a", [server, added]);
+  });
+
+  it("화면 반영 전에 두 번 연속 동기화해도 처음 읽은 판을 덮어쓰기 요청으로 보지 않는다", async () => {
+    const sync = syncFor("usr_a", "account-a");
+    const local = reconnect();
+    const first = await sync.retrySync();
+    vi.mocked(idbGetItems).mockResolvedValue(first);
+    const second = first.map(row => ({ ...row, version: 6, content: "6판" }));
+    network.mockResolvedValueOnce(Response.json({ changes: second, tombstones: [], hasMore: false }));
+    expect(await sync.retrySync()).toEqual(second);
+    vi.mocked(idbGetItems).mockResolvedValue(second);
+    await sync.syncUserData(local);
+    expect(queueMutation).not.toHaveBeenCalled();
+    expect(idbSaveConflict).not.toHaveBeenCalled();
+    expect(idbReplaceItems).toHaveBeenLastCalledWith("usr_a", second);
+  });
+
+  it("다른 기기가 바꾼 판을 보지 못한 상태의 로컬 삭제는 서버로 보내지 않는다", async () => {
+    const sync = syncFor("usr_a", "account-a");
+    reconnect();
+    const latest = await sync.retrySync();
+    vi.mocked(idbGetItems).mockResolvedValue(latest);
+    await sync.syncUserData([removed]);
+    expect(queueMutation).not.toHaveBeenCalled();
+    expect(idbReplaceItems).toHaveBeenLastCalledWith("usr_a", expect.arrayContaining([server, added]));
+    expect(stateChanges).toHaveBeenCalledWith(expect.stringContaining("삭제"));
+  });
+
+  it("일반 동기화 응답을 화면에 적용하기 전에 복귀해도 첫 화면에 마지막 판을 표시한다", async () => {
+    const local = reconnect();
+    let screen = local;
+    const sync = syncFor("usr_a", "account-a", update => { screen = update(screen) as WorkspaceItem[]; });
+    const first = await sync.pullChanges(local);
+    vi.mocked(idbGetItems).mockResolvedValue(first);
+    const second = first.map(row => ({ ...row, version: 6, content: "6판" }));
+    network.mockResolvedValueOnce(Response.json({ changes: second, tombstones: [], hasMore: false }));
+    await sync.retrySync();
+    expect(screen).toEqual(second);
+  });
+
+  it("처음 받았거나 복원한 자료도 화면 반영을 저장한 뒤에는 직접 삭제할 수 있다", async () => {
+    let screen = [removed];
+    const sync = syncFor("usr_a", "account-a", update => { screen = update(screen) as WorkspaceItem[]; });
+    reconnect();
+    const latest = await sync.retrySync();
+    vi.mocked(idbGetItems).mockResolvedValue(latest);
+    await sync.syncUserData(screen);
+    expect(screen).toEqual(expect.arrayContaining(latest));
+    expect(queueMutation).not.toHaveBeenCalled();
+    await sync.syncUserData(screen);
+    await sync.syncUserData([]);
+    expect(queueMutation).toHaveBeenCalledTimes(2);
+    expect(queueMutation).toHaveBeenNthCalledWith(1, "usr_a", source.id, "delete", 5);
+    expect(queueMutation).toHaveBeenNthCalledWith(2, "usr_a", added.id, "delete", 5);
+  });
+
+  it("복귀 중 같은 자료를 직접 바꾸면 서버의 새 판을 덮지 않고 양쪽 사본으로 충돌을 남긴다", async () => {
+    const sync = syncFor("usr_a", "account-a");
+    reconnect();
+    const latest = await sync.retrySync();
+    vi.mocked(idbGetItems).mockResolvedValue(latest);
+    const edited = { ...source, content: "동시 편집" };
+    await sync.syncUserData([edited, removed]);
+    expect(queueMutation).not.toHaveBeenCalled();
+    expect(idbSaveConflict).toHaveBeenCalledWith("usr_a", expect.objectContaining({ localItem: edited, serverItem: server }));
+    expect(idbReplaceItems).toHaveBeenLastCalledWith("usr_a", [edited, added]);
   });
 });

@@ -11,7 +11,9 @@ export interface WorkAgent extends WorkBinding {
   sourceRefs: RevisionRef[];
   personaId?: string;
 }
-export interface WorkDirectory { items: WorkAgent[]; memoryEnabled: boolean; hasMemories: boolean }
+export interface WorkDirectory {
+  items: WorkAgent[]; memoryEnabled: boolean; hasMemories: boolean; watchEnabled?: boolean; hasWatches?: boolean;
+}
 export interface WorkMemory {
   memoryId: string;
   taskId: string;
@@ -43,7 +45,10 @@ export async function directory({ owner, taskId, boardItemId }: DraftScope, sign
     const page = await workRequest<WorkDirectory & { nextCursor?: string }>(owner, "/api/work-agents?" + query, { signal });
     signal.throwIfAborted();
     all.push(...page.items);
-    if (!page.nextCursor) { return { memoryEnabled: !!page.memoryEnabled, hasMemories: !!page.hasMemories, items: all }; }
+    if (!page.nextCursor) {
+      return { memoryEnabled: !!page.memoryEnabled, hasMemories: !!page.hasMemories, items: all,
+        watchEnabled: page.watchEnabled, hasWatches: page.hasWatches };
+    }
     if (cursors.has(page.nextCursor)) { throw new Error("담당 목록을 새로고침해 주세요."); }
     cursors.add(page.nextCursor);
     query.set("cursor", page.nextCursor);

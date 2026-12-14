@@ -461,7 +461,7 @@ export default function Home() {
     retrySync,
     resolveConflict,
     dismissConflict,
-  } = useCloudSync(workspaceScope, workspaceOwner?.id, receiveBoard);
+  } = useCloudSync(workspaceScope, workspaceOwner?.id, receiveBoard, setManualItems);
   const activeHydrationScope = workspaceScope;
   const cloudHydratedScopeRef = useRef<string | null>(null);
   // 하이드레이션 요청의 단일 비행 보장 (StrictMode 이중 실행·리렌더 재발사 방지)

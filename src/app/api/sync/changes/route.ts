@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireSupabaseUser } from "@/lib/supabase/server";
+import { watchEnabled } from "@/lib/work/protocol";
 import { mapUnifiedItemFromDb } from "@/lib/data/mappers";
 import type { SyncChangesResponse } from "@/lib/sync/contracts";
 import type { WorkspaceItem } from "@/lib/data/contracts";
@@ -77,5 +78,7 @@ export async function GET(req: NextRequest) {
     hasMore,
   };
 
-  return NextResponse.json(response);
+  const result = NextResponse.json(response, { headers: { "Cache-Control": "private, no-store" } });
+  if (watchEnabled(user.id)) { result.headers.set("x-ct-work-watches", "1"); }
+  return result;
 }

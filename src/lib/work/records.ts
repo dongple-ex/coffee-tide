@@ -1,3 +1,4 @@
+import type { WatchSelector } from "./watchCompare";
 import type { WorkRange } from "../canvas/workEditorText";
 import type { prepareWorkInput } from "./provider";
 
@@ -142,7 +143,57 @@ export interface Receipt {
   revision: number;
   receipt: Record<string, unknown>;
 }
+export interface Watch {
+  rule_id: string;
+  task_id: string;
+  board_item_id: string;
+  agent_id: string;
+  source_id: string;
+  type: "source_revision";
+  selector: WatchSelector;
+  action: "notify";
+  status: "active" | "paused" | "retired" | "revoked";
+  revision: number;
+  binding_revision: number;
+  agent_revision: number;
+  last_source_version: number;
+  last_fingerprint: string;
+  last_attempt_at: string;
+  last_success_at: string;
+  last_error: string | null;
+  gap: boolean;
+}
+export interface WatchDecision {
+  event_key: string;
+  rule_id: string;
+  rule_revision: number;
+  agent_id?: string;
+  board_item_id?: string;
+  source_id: string;
+  source_version: number;
+  decision: "ignored" | "notified";
+  reason: string;
+  policy_version: number;
+  observed_at: string;
+  run_id: null;
+}
+export interface WorkAlert {
+  alert_id: string;
+  event_key: string;
+  task_id: string;
+  state: "unread" | "read" | "dismissed";
+  revision: number;
+  from_version: number;
+  to_version: number;
+  read_at: string | null;
+  dismissed_at: string | null;
+  affected_memory_ids: string[];
+  gap: boolean;
+}
 export interface Tables {
+  work_agent_watches: Watch;
+  work_agent_decisions: WatchDecision;
+  work_alerts: WorkAlert;
   work_agent_memories: MemoryRecord;
   work_memory_sources: MemorySource;
   work_memory_shares: MemoryShare;

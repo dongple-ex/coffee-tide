@@ -8,7 +8,7 @@ import { useWorkAccess } from "./WorkMemoryAccess";
 import styles from "./WorkMemory.module.css";
 
 const permissions: Record<string, string> = {
-  draft: "초안 작성", suggest: "선택 문구 수정 제안", review: "검토 의견", use_memory: "업무 기억 참고",
+  draft: "초안 작성", suggest: "선택 문구 수정 제안", review: "검토 의견", use_memory: "업무 기억 참고", observe: "자료 변경 확인",
 };
 
 export function WorkMemoryAgents({ scope, onChanged }: { scope: DraftScope; onChanged: () => void }) {
@@ -49,7 +49,7 @@ export function WorkMemoryAgents({ scope, onChanged }: { scope: DraftScope; onCh
     {issue && <p className={styles.alert} role="alert">{issue}</p>}
     {notice && <p role="status">{notice}</p>}
     {data?.memoryEnabled && (selected ? <AgentBinding key={selected.agentId + ":" + selected.bindingRevision}
-      agent={selected} sources={data.sources} busy={busy} cancel={() => setEdit(undefined)}
+      agent={selected} watchEnabled={data.watchEnabled} sources={data.sources} busy={busy} cancel={() => setEdit(undefined)}
       save={(sourceRefs, allowed, status) => void refresh(async signal => {
         const update = { boardItemId, expectedRevision: selected.bindingRevision, sourceRefs, permissions: allowed, status };
         const { requestId } = await identify("binding:" + taskId, update, selected.agentId);
@@ -85,8 +85,8 @@ export function WorkMemoryAgents({ scope, onChanged }: { scope: DraftScope; onCh
   </section>;
 }
 
-function AgentBinding({ agent, sources: linked, busy, save, cancel }: {
-  agent: WorkAgent; sources?: WorkSource[]; busy: boolean; cancel: () => void;
+function AgentBinding({ agent, watchEnabled, sources: linked, busy, save, cancel }: {
+  agent: WorkAgent; watchEnabled?: boolean; sources?: WorkSource[]; busy: boolean; cancel: () => void;
   save: (refs: { id: string; revision: number }[], allowed: string[], status: string) => void;
 }) {
   const sources = linked ?? agent.sourceRefs.filter(ref => agent.sourceIds.includes(ref.id))
@@ -96,6 +96,7 @@ function AgentBinding({ agent, sources: linked, busy, save, cancel }: {
     ["draft", "suggest", "use_memory"] : ["review", "use_memory"]);
   const [status, setStatus] = useState(agent.bindingStatus === "paused" ? "paused" : "active");
   const codes = agent.role === "writer" ? ["draft", "suggest", "use_memory"] : ["review", "use_memory"];
+  if (watchEnabled || agent.permissions.includes("observe")) { codes.push("observe"); }
   const current = sources.filter(row => row.allowed && selected.includes(row.id)).map(({ id, revision }) => ({ id, revision }));
   const blocked = agent.sourceIds.filter(id => !sources.some(row => row.allowed && row.id === id));
   const changed = status !== agent.bindingStatus || allowed.length !== agent.permissions.length ||
@@ -112,6 +113,7 @@ function AgentBinding({ agent, sources: linked, busy, save, cancel }: {
       <input type="checkbox" checked={allowed.includes(code)} disabled={busy}
         onChange={e => setAllowed(e.target.checked ? [...allowed, code] : allowed.filter(value => value !== code))} />
       {permissions[code]}</label>)}
+    {watchEnabled && <small>자료 변경 확인 권한을 선택해도 알림은 켜지지 않습니다. 감시 탭에서 원본과 규칙을 직접 확인하세요.</small>}
     <strong>허용 자료 · {selected.length}/20</strong>
     {!linked ? <small>기존 배정 중 접근 가능한 원본입니다. 새 자료는 작성 담당의 업무 배정을 재개한 뒤 선택하세요.</small> :
       !sources.length && <small>업무 보드에 참고 자료를 먼저 연결하세요.</small>}

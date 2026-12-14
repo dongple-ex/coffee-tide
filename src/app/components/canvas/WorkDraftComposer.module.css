@@ -98,6 +98,8 @@
 .heading > svg { color: var(--accent); }
 .tabs { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 4px 16px; border-bottom: 1px solid var(--edge); }
 .dock .tabs button { border: 0; background: transparent; color: var(--muted-text); padding: 4px 8px; }
+.tabs:has(button:nth-child(4)) { padding-inline: 10px; gap: 4px; justify-content: space-around; }
+.dock .tabs:has(button:nth-child(4)) button { padding-inline: 4px; }
 .dock .tabs button[aria-pressed="true"] { color: var(--warn); font-weight: 700; box-shadow: inset 0 -2px var(--accent); border-radius: 0; }
 .heading h2 { flex: 1; font-size: 17px; letter-spacing: -.03em; }
 .line, .actions { justify-content: space-between; flex-wrap: wrap; }

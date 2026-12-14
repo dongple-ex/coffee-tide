@@ -146,6 +146,21 @@ describe("보드의 전송과 늦은 응답", () => {
     expect(idbDeleteItems).not.toHaveBeenCalled();
   });
 
+  it("재접속 중 충돌한 감시 원본은 후속 편집이 있어도 해결 전까지 전송하지 않는다", async () => {
+    const localItem: WorkspaceItem = { ...board, id: "ref", itemType: "reference", sourceRef: undefined,
+      attributes: {}, version: 4, content: "원래 기기의 편집" };
+    const serverItem = { ...localItem, version: 5, content: "다른 기기의 편집" };
+    const next = { ...localItem, content: "후속 편집" };
+    vi.mocked(idbGetMutations).mockResolvedValue([{ ...update, itemId: next.id, payload: next, baseVersion: 4 }]);
+    vi.mocked(idbGetConflicts).mockResolvedValue([{ itemId: next.id, localItem, serverItem, detectedAt: timestamp, resolved: false }]);
+    const network = vi.fn();
+    vi.stubGlobal("fetch", network);
+    const result = await flushMutationQueue("usr_a", [next]);
+    expect(result).toMatchObject({ conflictCount: 1, sentCount: 0, conflicts: [{ localItem, serverItem }] });
+    expect(network).not.toHaveBeenCalled();
+    expect(idbRemoveMutations).not.toHaveBeenCalled();
+  });
+
   it("이미 충돌한 보드는 서버에 다시 보내지 않는다", async () => {
     vi.mocked(idbGetMutations).mockResolvedValue([update]);
     vi.mocked(idbGetConflicts).mockResolvedValue([{ itemId: board.id, localItem: board, serverItem: edited, detectedAt: timestamp, resolved: false }]);

@@ -14,6 +14,9 @@ import { checkChoices, directory, noMemory, type MemoryChoice } from "@/lib/work
 import { canReview, reviewDetail, reviewList } from "@/lib/work/reviewClient";
 import { WorkMemoryCandidate, WorkMemoryInput, WorkMemoryPanel } from "./WorkMemory";
 import { WorkMemoryAgents } from "./WorkMemoryAgents";
+import { WorkWatch } from "./WorkWatch";
+import { useWorkWatch } from "./WorkWatchAccess";
+import type { WatchFeatures } from "@/lib/work/watchClient";
 import { WorkReview, WorkReviewResult } from "./WorkReview";
 import { DraftSources } from "./WorkDraftComposerSources";
 import { UiIcon } from "../UiIcon";
@@ -28,8 +31,8 @@ interface Props extends DraftScope {
 }
 
 type Operation = (signal: AbortSignal) => Promise<void>;
-type View = "request" | "jobs" | "memory" | "agents" | undefined;
-const titles = { request: "새 초안 요청", jobs: "초안 작업함", memory: "업무 기억", agents: "담당 설정" };
+type View = "request" | "jobs" | "memory" | "agents" | "watch" | undefined;
+const titles = { request: "새 초안 요청", jobs: "초안 작업함", memory: "업무 기억", agents: "담당 설정", watch: "자료 변경 알림" };
 const labels: Record<string, string> = {
   queued: "대기 중", claimed: "준비 중", running: "작성 중", unknown: "전달 여부 미확인",
   cancelled: "취소됨", failed: "작성 실패", discarded: "결과 폐기", succeeded: "작성 완료",
@@ -69,6 +72,8 @@ function Composer(props: Props) {
   const [memory, setMemory] = useState<MemoryChoice>(noMemory);
   const [enabled, setEnabled] = useState(false);
   const [hasMemories, setHasMemories] = useState(false);
+  const [watchFlags, setWatchFlags] = useState<WatchFeatures>();
+  const watches = useWorkWatch(props, watchFlags, view === "watch");
   const [featureNotice, setFeatureNotice] = useState("");
   const [excerpts, setExcerpts] = useState<WorkExcerpt[]>([]);
   const [editingSources, setEditingSources] = useState(false);
@@ -78,7 +83,7 @@ function Composer(props: Props) {
   const [detail, setDetail] = useState<WorkRun>();
   const [openable, setOpenable] = useState<string>();
   const synchronized = useRef(0);
-  const unread = runs.filter(row => row.output && !row.output.readAt && ["attached", "needs_review", "pending"].includes(row.output.state)).length;
+  const unread = watches.count + runs.filter(row => row.output && !row.output.readAt && ["attached", "needs_review", "pending"].includes(row.output.state)).length;
   const working = runs.filter(draftPending).length;
   const requestBytes = byteLength(draft.prompt);
   const valid = !guest && version > 0 && !!draft.prompt.trim() && requestBytes <= 2000;
@@ -146,7 +151,9 @@ function Composer(props: Props) {
     return true;
   }
 
-  function features(state: { memoryEnabled?: boolean; hasMemories?: boolean }) {
+  function features(state: WatchFeatures & { memoryEnabled?: boolean; hasMemories?: boolean }) {
+    setWatchFlags({ watchEnabled: state.watchEnabled, hasWatches: state.hasWatches });
+    if (view === "watch" && !state.watchEnabled && !state.hasWatches) { setView("jobs"); }
     setEnabled(Boolean(state.memoryEnabled));
     setHasMemories(Boolean(state.hasMemories));
     setFeatureNotice("");
@@ -362,7 +369,7 @@ function Composer(props: Props) {
 
   function prompt(value: string) { save({ prompt: value }); setApproved(undefined); }
   const output = detail?.output;
-  function showSettings(next: "agents" | "memory") {
+  function showSettings(next: "agents" | "memory" | "watch") {
     if (busy || composing.current || guest) { return; }
     setView(next); setDetail(undefined); resetReview();
     setError(""); setMessage("");
@@ -408,9 +415,12 @@ function Composer(props: Props) {
           <UiIcon name="refresh" size={16} /></button>}
         <button type="button" aria-label="초안 창 닫기" onClick={close}><UiIcon name="close" /></button>
       </header>
-      {(enabled || hasMemories) && <div className={styles.tabs} role="group" aria-label="바리스타 보기">
+      {(enabled || hasMemories || watches.allowed) && <div className={styles.tabs} role="group" aria-label="바리스타 보기">
         <button type="button" disabled={busy} aria-pressed={view === "jobs"} onClick={showJobs}>작업</button>
-        <button type="button" disabled={busy} aria-pressed={view === "memory"} onClick={() => showSettings("memory")}>업무 기억</button>
+        {(enabled || hasMemories) && <button type="button" disabled={busy}
+          aria-pressed={view === "memory"} onClick={() => showSettings("memory")}>업무 기억</button>}
+        {watches.allowed && <button type="button" disabled={busy} aria-pressed={view === "watch"} onClick={() => showSettings("watch")}>
+          감시{watches.count > 0 && <span className={styles.badge} aria-label={`미확인 ${watches.count}건`}>{watches.count}</span>}</button>}
         {enabled && <button type="button" disabled={busy} aria-pressed={view === "agents"} onClick={() => showSettings("agents")}>담당 설정</button>}
       </div>}
       {featureNotice && <p role="status" className={styles.info}>{featureNotice}</p>}
@@ -424,7 +434,11 @@ function Composer(props: Props) {
             if (!await refresh(signal)) { setMessage("아직 접수된 작업이 없습니다. 요청문을 확인해 주세요."); }
           })}>접수 상태 확인</button>
         </section>}
-        {view === "memory" ? <WorkMemoryPanel scope={props} writerId={agent?.agentId} runs={runs} /> :
+        {view === "watch" ? <WorkWatch scope={props} access={watches} settings={() => showSettings("agents")}
+          openDraft={row => {
+            setView("jobs"); resetReview();
+            void perform(signal => showResult(row, signal));
+          }} /> : view === "memory" ? <WorkMemoryPanel scope={props} writerId={agent?.agentId} runs={runs} /> :
           view === "agents" ? <WorkMemoryAgents scope={props} onChanged={() => {
             resetReview(); setAgent(undefined);
             void perform(async signal => { await refresh(signal, true); });

@@ -24,6 +24,7 @@ import { assertBoardSize, isWorkCanvasItem, readBoard } from "@/lib/canvas/workC
 import { buildConflictResolutionPlan } from "@/lib/sync/conflictResolution";
 import { mergeUserCloudSettings } from "@/lib/sync/settingsMerge";
 import { generateId } from "@/lib/ids";
+import { watchSync } from "@/lib/work/watchSync";
 import { withSyncLock } from "@/lib/sync/lock";
 
 export type BoardSyncResult = {
@@ -134,10 +135,33 @@ function mergeByKey<T>(cloud: T[], local: T[], getKey: (item: T) => string): T[]
   return Array.from(merged.values());
 }
 
-export function useCloudSync(ownerScope: string = "guest", ownerId?: string, onBoardApplied?: BoardApplied) {
+type Received = { before?: WorkspaceItem; server: WorkspaceItem };
+type ApplyRefresh = (update: (items: UnifiedData[]) => UnifiedData[]) => void;
+
+function applyReceived(items: UnifiedData[], changes: ReadonlyMap<string, Received>): UnifiedData[] {
+  if (!changes.size) { return items; }
+  const missing = new Map(changes);
+  const rows = items.flatMap(row => {
+    const change = changes.get(row.id);
+    if (!change) { return [row]; }
+    missing.delete(row.id);
+    const { before, server } = change;
+    const current = toWorkspaceItem(row);
+    if (!before || current.version > before.version || hasItemChanged(before, current)) { return [row]; }
+    return server.deletedAt ? [] : [server];
+  });
+  for (const { before, server } of missing.values()) {
+    if (!before && !server.deletedAt) { rows.push(server); }
+  }
+  return rows;
+}
+
+export function useCloudSync(ownerScope: string = "guest", ownerId?: string, onBoardApplied?: BoardApplied, applyRefresh?: ApplyRefresh) {
   const session = useMemo(() => ({
     scope: ownerScope,
     ownerId,
+    watches: watchSync(ownerId),
+    received: new Map<string, Received>(),
     explicit: new Map<string, { previous: WorkspaceItem; next: WorkspaceItem }>(),
     deleted: new Set<string>(),
     headers: ownerId ? { "x-ct-owner": ownerId } : undefined,
@@ -177,7 +201,7 @@ export function useCloudSync(ownerScope: string = "guest", ownerId?: string, onB
     localCollision.current = false;
     providerRef.current = "guest";
     latestSettingsRef.current = null;
-    return () => { activeSession.current = null; };
+    return () => { session.watches.stop(); activeSession.current = null; };
   }, [session]);
 
   const updateProvider = useCallback((next: "supabase" | "guest") => {
@@ -226,6 +250,10 @@ export function useCloudSync(ownerScope: string = "guest", ownerId?: string, onB
       return { ...EMPTY_FLUSH_RESULT, rejectedCount: 1 };
     }
     if (activeSession.current !== session) { return result; }
+    if (!result.deferredCount && !result.rejectedCount && !result.conflictCount) {
+      session.watches.changed((result.outcomes ?? []).flatMap(({ sent, reply }) =>
+        reply.status === "applied" || reply.status === "duplicate" ? [sent.itemId] : []));
+    }
     for (const { sent, reply, newerPending } of result.outcomes ?? []) {
       if (onlyItemId || newerPending || session.explicit.has(sent.itemId) || !reply.serverItem ||
           !sent.payload || !isWorkCanvasItem(sent.payload) || !readBoard(reply.serverItem) ||
@@ -252,7 +280,7 @@ export function useCloudSync(ownerScope: string = "guest", ownerId?: string, onB
     return result;
   }, [ownerScope, refreshLocalSyncState, session]);
 
-  const pullChanges = useCallback(async (currentLocalItems: WorkspaceItem[]): Promise<WorkspaceItem[]> => {
+  const pullChanges = useCallback(async (currentLocalItems: WorkspaceItem[], retry = false): Promise<WorkspaceItem[]> => {
     if (activeSession.current !== session || localCollision.current) { return []; }
     if (ownerScope === "guest") {
       setSyncStatus("guest");
@@ -269,6 +297,7 @@ export function useCloudSync(ownerScope: string = "guest", ownerId?: string, onB
       const tombstones: SyncChangesResponse["tombstones"] = [];
       let cursor = "";
       let hasMore = true;
+      let watchesEnabled = true;
 
       while (hasMore) {
         const params = new URLSearchParams({ limit: "500" });
@@ -276,12 +305,17 @@ export function useCloudSync(ownerScope: string = "guest", ownerId?: string, onB
         const res = await fetch(`/api/sync/changes?${params.toString()}`, { headers: session.headers });
         if (activeSession.current !== session) { return []; }
         if (res.status === 401) {
+          session.watches.stop();
           updateProvider("guest");
           setSyncStatus("guest");
           return currentLocalItems;
         }
         if (!res.ok) throw new Error(`Sync pull failed: HTTP ${res.status}`);
 
+        if (res.headers.get("x-ct-work-watches") !== "1") {
+          watchesEnabled = false;
+          session.watches.stop();
+        }
         const page = (await res.json()) as SyncChangesResponse;
         if (activeSession.current !== session) { return []; }
         if (page.hasMore && (!page.nextCursor || page.nextCursor === cursor)) {
@@ -426,6 +460,27 @@ export function useCloudSync(ownerScope: string = "guest", ownerId?: string, onB
         if (activeSession.current !== session) { return null; }
         const mergedItems = Array.from(mergedMap.values());
         await idbReplaceItems(ownerScope, mergedItems);
+        if (activeSession.current === session) {
+          const changes = new Map<string, Received>();
+          for (const server of mergedItems) {
+            const before = localMap.get(server.id);
+            if (!before || server.version > before.version) { changes.set(server.id, { before, server }); }
+          }
+          for (const marker of tombstones) {
+            const before = localMap.get(marker.id);
+            if (before && !mergedMap.has(marker.id)) {
+              changes.set(marker.id, { before, server: { ...before, ...marker, updatedAt: marker.deletedAt } });
+            }
+          }
+          for (const [id, change] of changes) {
+            const prior = session.received.get(id);
+            session.received.set(id, prior ? { before: prior.before, server: change.server } : change);
+          }
+          if (retry && session.received.size) {
+            const outstanding = new Map(session.received);
+            applyRefresh?.(items => applyReceived(applyReceived(items, changes), outstanding));
+          }
+        }
         return { mergedItems, newConflicts, shouldFlush: queuedDuringPull || pending.length > 0 };
       });
       if (!merged || activeSession.current !== session) { return []; }
@@ -451,17 +506,21 @@ export function useCloudSync(ownerScope: string = "guest", ownerId?: string, onB
         return mergedItems;
       }
       if (flushFailed) { return mergedItems; }
+      const priorVersions = new Map(currentLocalItems.map(item => [item.id, item.version]));
+      session.watches.synced(watchesEnabled, [...serverItems, ...tombstones]
+        .filter(row => row.version !== priorVersions.get(row.id)).map(row => row.id));
       setSyncStatus("synced");
       setLastSyncedAt(new Date().toISOString());
       setErrorMessage(undefined);
       return mergedItems;
     } catch (error) {
       if (activeSession.current !== session) { return []; }
+      session.watches.stop();
       setSyncStatus(navigator.onLine ? "error" : "offline");
       setErrorMessage(error instanceof Error ? error.message : "동기화에 실패했습니다.");
       return currentLocalItems;
     }
-  }, [flushQueue, ownerScope, refreshLocalSyncState, session, updateProvider]);
+  }, [applyRefresh, flushQueue, ownerScope, refreshLocalSyncState, session, updateProvider]);
 
   const recordMutation = useCallback(async (
     itemId: string,
@@ -674,7 +733,16 @@ export function useCloudSync(ownerScope: string = "guest", ownerId?: string, onB
     const previousMap = new Map(previousItems.map((item) => [item.id, item]));
     if (activeSession.current !== session) { return; }
     const nextMap = new Map<string, WorkspaceItem>();
-    for (const item of state.items.map(toWorkspaceItem)) {
+    const blocked = new Set<string>();
+    const incoming = applyReceived(state.items, session.received);
+    const snapshot = new Map(state.items.map(row => [row.id, row]));
+    for (const [id, { server }] of session.received) {
+      const row = snapshot.get(id);
+      if (server.deletedAt ? !row : row && toWorkspaceItem(row).version >= server.version) {
+        session.received.delete(id);
+      }
+    }
+    for (const item of incoming.map(toWorkspaceItem)) {
       const previous = previousMap.get(item.id);
       const duplicate = nextMap.get(item.id);
       if ((duplicate && (isWorkCanvasItem(item) || isWorkCanvasItem(duplicate))) ||
@@ -682,6 +750,15 @@ export function useCloudSync(ownerScope: string = "guest", ownerId?: string, onB
         setSyncStatus("error");
         setErrorMessage("캔버스 원본과 저장 대상을 확인해 주세요. 이전 보드는 유지했습니다.");
         return;
+      }
+      const received = session.received.get(item.id);
+      if (received && item.version < received.server.version && (received.server.deletedAt || hasItemChanged(received.server, item))) {
+        await idbSaveConflict(ownerScope, { itemId: item.id, localItem: item, serverItem: received.server,
+          detectedAt: new Date().toISOString(), resolved: false });
+        blocked.add(item.id);
+        nextMap.set(item.id, item);
+        session.received.delete(item.id);
+        continue;
       }
       if (isWorkCanvasItem(item)) {
         const active = session.explicit.get(item.id);
@@ -697,10 +774,22 @@ export function useCloudSync(ownerScope: string = "guest", ownerId?: string, onB
       }
       nextMap.set(item.id, item);
     }
+    const restored: WorkspaceItem[] = [];
     for (const previous of previousItems) {
-      if (isWorkCanvasItem(previous) && !nextMap.has(previous.id)) {
+      if (nextMap.has(previous.id)) { continue; }
+      if (isWorkCanvasItem(previous)) { nextMap.set(previous.id, previous); }
+      else if (session.received.has(previous.id)) {
         nextMap.set(previous.id, previous);
+        restored.push(previous);
       }
+    }
+    if (restored.length) {
+      setSyncStatus("error");
+      setErrorMessage("다른 기기에서 바뀐 자료를 다시 불러왔습니다. 내용을 확인한 뒤 삭제해 주세요.");
+      applyRefresh?.(items => {
+        const keys = new Set(items.map(item => item.id));
+        return [...items, ...restored.filter(item => !keys.has(item.id))];
+      });
     }
     const nextItems = Array.from(nextMap.values());
     if (ownerScope === "guest") {
@@ -711,7 +800,7 @@ export function useCloudSync(ownerScope: string = "guest", ownerId?: string, onB
     const pendingIds = new Set(pending.map((mutation) => mutation.itemId));
 
     for (const item of nextItems) {
-      if (isWorkCanvasItem(item) && !readBoard(item)) { continue; }
+      if (blocked.has(item.id) || (isWorkCanvasItem(item) && !readBoard(item))) { continue; }
       const previous = previousMap.get(item.id);
       if (!previous) {
         if (!pendingIds.has(item.id)) await queueMutation(ownerScope, item.id, "create", undefined, item);
@@ -731,7 +820,7 @@ export function useCloudSync(ownerScope: string = "guest", ownerId?: string, onB
     scheduleSettingsSave(state);
     if (flushTimerRef.current) clearTimeout(flushTimerRef.current);
     flushTimerRef.current = setTimeout(() => void flushQueue(nextItems), 800);
-  }, [flushQueue, ownerScope, refreshLocalSyncState, scheduleSettingsSave, session]);
+  }, [applyRefresh, flushQueue, ownerScope, refreshLocalSyncState, scheduleSettingsSave, session]);
 
   const syncUserData = useCallback(async (data: UserCloudState | WorkspaceItem[]) => {
     try {
@@ -752,7 +841,7 @@ export function useCloudSync(ownerScope: string = "guest", ownerId?: string, onB
 
   const retrySync = useCallback(async (items: WorkspaceItem[] = []) => {
     const local = items.length > 0 ? items : await idbGetItems(ownerScope);
-    return pullChanges(local);
+    return pullChanges(local, true);
   }, [ownerScope, pullChanges]);
 
   const resolveConflict = useCallback(async (
@@ -809,9 +898,11 @@ export function useCloudSync(ownerScope: string = "guest", ownerId?: string, onB
       void retrySync();
     };
     const handleOffline = () => {
+      session.watches.stop();
       needsPull.current = true;
       setSyncStatus("offline");
     };
+    document.addEventListener("visibilitychange", session.watches.visibility);
     window.addEventListener("online", handleOnline);
     window.addEventListener("offline", handleOffline);
     void Promise.all([
@@ -823,6 +914,7 @@ export function useCloudSync(ownerScope: string = "guest", ownerId?: string, onB
       setConflicts(storedConflicts.filter(conflict => !conflict.resolved && !session.explicit.has(conflict.itemId)));
     });
     return () => {
+      document.removeEventListener("visibilitychange", session.watches.visibility);
       window.removeEventListener("online", handleOnline);
       window.removeEventListener("offline", handleOffline);
       if (flushTimerRef.current) clearTimeout(flushTimerRef.current);

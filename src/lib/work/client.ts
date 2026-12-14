@@ -48,6 +48,8 @@ export interface WorkBinding {
   role?: "writer" | "reviewer";
   memoryEnabled?: boolean;
   hasMemories?: boolean;
+  watchEnabled?: boolean;
+  hasWatches?: boolean;
   permissions?: string[];
   status?: string;
   bindingStatus?: string;

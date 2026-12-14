@@ -127,6 +127,14 @@ export function memoryEnabled(owner: string) {
   return workEnabled(owner) && process.env.WORK_MEMORY_USERS?.split(",").some(value => value.trim() === owner) === true;
 }
 
+export function watchEnabled(owner: string) {
+  return memoryEnabled(owner) && process.env.WORK_WATCH_USERS?.split(",").some(value => value.trim() === owner) === true;
+}
+
+export function requireWatch(owner: string) {
+  ensure(watchEnabled(owner), 403, "WATCH_DISABLED", "이 계정에서는 새 감시나 변경 확인을 사용할 수 없습니다.");
+}
+
 export function requireMemory(owner: string) {
   ensure(memoryEnabled(owner), 403, "MEMORY_DISABLED", "이 계정에서 새 업무 기억과 검토 요청을 사용할 수 없습니다.");
 }

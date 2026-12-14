@@ -12,6 +12,8 @@ import {
 import { checkChoices, noMemory, type MemoryChoice } from "@/lib/work/memoryClient";
 import { WorkMemoryCandidate, WorkMemoryInput, WorkMemoryPanel } from "./WorkMemory";
 import { WorkMemoryAgents } from "./WorkMemoryAgents";
+import { WorkWatch } from "./WorkWatch";
+import { useWorkWatch } from "./WorkWatchAccess";
 import { UiIcon } from "../UiIcon";
 import styles from "./WorkBaristaPanel.module.css";
 
@@ -62,8 +64,9 @@ function Panel({ target, initialMemory, pushEndpoint, document: doc, baseVersion
   const [busy, setBusy] = useState(false);
   const [alert, setAlert] = useState("");
   const [notice, setNotice] = useState("");
-  const [tab, setTab] = useState<"proposal" | "jobs" | "memory" | "agents">(initialMemory ? "memory" : "proposal");
+  const [tab, setTab] = useState<"proposal" | "jobs" | "memory" | "agents" | "watch">(initialMemory ? "memory" : "proposal");
   const [binding, setBinding] = useState<WorkBinding>();
+  const watches = useWorkWatch(task, binding, tab === "watch");
   const [sources, setSources] = useState<WorkSource[]>([]);
   const [assigning, setAssigning] = useState<string[]>();
   const [origin, setOrigin] = useState<WorkSourceText>();
@@ -184,7 +187,8 @@ function Panel({ target, initialMemory, pushEndpoint, document: doc, baseVersion
     });
     signal.throwIfAborted();
     setBinding(agent);
-    if ((!agent.memoryEnabled && tab === "agents") || (!agent.memoryEnabled && !agent.hasMemories && tab === "memory")) {
+    if ((!agent.watchEnabled && !agent.hasWatches && tab === "watch") ||
+      (!agent.memoryEnabled && tab === "agents") || (!agent.memoryEnabled && !agent.hasMemories && tab === "memory")) {
       setTab("proposal");
     }
     if (agent.memoryEnabled !== binding?.memoryEnabled || agent.bindingRevision !== binding?.bindingRevision || !agent.available) { resetApproval(); }
@@ -497,6 +501,9 @@ function Panel({ target, initialMemory, pushEndpoint, document: doc, baseVersion
         {waiting > 0 && <span>{waiting}</span>}</button>
       {(binding?.memoryEnabled || binding?.hasMemories) && <button type="button" disabled={busy}
         aria-pressed={tab === "memory"} onClick={() => changeTab("memory")}>업무 기억</button>}
+      {watches.allowed && <button type="button" disabled={busy}
+        aria-pressed={tab === "watch"} onClick={() => changeTab("watch")}>감시
+        {watches.count > 0 && <span aria-label={`미확인 ${watches.count}건`}>{watches.count}</span>}</button>}
       {binding?.memoryEnabled && <button type="button" disabled={busy}
         aria-pressed={tab === "agents"} onClick={() => changeTab("agents")}>담당 설정</button>}
     </div>
@@ -506,7 +513,7 @@ function Panel({ target, initialMemory, pushEndpoint, document: doc, baseVersion
     <div ref={scroll} className={styles.scroll} aria-busy={busy}>
       {guest ? <p className={styles.note}>로그인 후 서버에 저장한 업무 문서에서 요청할 수 있어요.</p> :
         !binding ? <p className={styles.note}>{busy ? "담당 확인 중…" : "서버 연결을 확인하고 상태를 다시 불러와 주세요."}</p> : <>
-        {!binding.available && <p className={styles.note}>{binding.reason ?? "서버에서 업무 바리스타를 연결해 주세요."}</p>}
+        {!binding.available && tab !== "watch" && <p className={styles.note}>{binding.reason ?? "서버에서 업무 바리스타를 연결해 주세요."}</p>}
         {draft.pending && <div className={styles.box}>
           <strong>접수 확인 필요</strong><small>요청 번호 {draft.pending.requestId}</small>
           <button type="button" className={styles.secondary} disabled={busy}
@@ -514,7 +521,8 @@ function Panel({ target, initialMemory, pushEndpoint, document: doc, baseVersion
               if (!await refresh(binding, signal)) { setNotice("아직 접수 내역이 없습니다. 요청문과 선택 구간을 확인해 주세요."); }
             })}>접수 상태 확인</button>
         </div>}
-        {tab === "memory" ? <WorkMemoryPanel scope={task} writerId={binding.agentId} runs={runs} /> :
+        {tab === "watch" ? <WorkWatch scope={task} access={watches} settings={() => changeTab("agents")} /> :
+          tab === "memory" ? <WorkMemoryPanel scope={task} writerId={binding.agentId} runs={runs} /> :
           tab === "agents" ? <WorkMemoryAgents scope={task} onChanged={() => { resetApproval(); void perform(connect); }} /> :
           tab === "jobs" ? <>
           {!runs.length && <p className={styles.note}>이 문서에서 요청한 작업이 여기에 표시됩니다.</p>}

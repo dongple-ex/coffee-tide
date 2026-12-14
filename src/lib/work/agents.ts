@@ -1,7 +1,7 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
 import { allowedSource, assigned, assignment, independent, linkedIds, recoverableDenial, taskBoard } from "./access";
-import { ensure, exact, found, id, integer, literal, memoryEnabled, pageQuery, POLICY_VERSION, requireEnabled, requireMemory, revisionMatches, versions, type Data } from "./protocol";
+import { ensure, exact, found, id, integer, literal, memoryEnabled, pageQuery, POLICY_VERSION, requireEnabled, requireMemory, revisionMatches, versions, watchEnabled, type Data } from "./protocol";
 import { changeRequest } from "./changes";
 import type { Agent, Binding, Permission, Source, VersionRef } from "./records";
 import { available, type WorkStore } from "./store";
@@ -32,7 +32,9 @@ function fromPermissions(agent: Agent, value: unknown) {
 async function features(tx: WorkStore, taskId: string) {
   const hasMemories = available(await tx.db.from("work_agent_memories").select("memory_id").eq("user_id", tx.owner)
     .eq("task_id", taskId).in("state", ["candidate", "confirmed", "stale"]).limit(1)).length > 0;
-  return { memoryEnabled: memoryEnabled(tx.owner), hasMemories };
+  const hasWatches = available(await tx.db.from("work_agent_watches").select("rule_id").eq("user_id", tx.owner)
+    .eq("task_id", taskId).limit(1)).length > 0;
+  return { memoryEnabled: memoryEnabled(tx.owner), hasMemories, watchEnabled: watchEnabled(tx.owner), hasWatches };
 }
 
 async function summary(tx: WorkStore, agent: Agent, binding: Binding, sourceIds: string[], board: Awaited<ReturnType<typeof taskBoard>>["board"]) {
