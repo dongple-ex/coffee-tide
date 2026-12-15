@@ -4,7 +4,7 @@ import { approvedRequest, scopeInput } from "./context";
 import { DAY, requireEnabled, WorkError, workEnabled } from "./protocol";
 import { WorkProviderError } from "./provider";
 import type { Reference, Run } from "./records";
-import { runDetail, terminal } from "./runs";
+import { expireDevice, runDetail, serverRun, terminal } from "./runs";
 import { recoverDocuments } from "./attach";
 import { notifyWork } from "./notify";
 import { transaction, type WorkStore } from "./store";
@@ -13,7 +13,7 @@ const LEASE = 60_000;
 const RETRY = [5_000, 30_000];
 
 function current(run: Run | undefined, worker: Run, status: "claimed" | "running"): run is Run {
-  return !!run && run.status === status && run.lease_id === worker.lease_id && run.attempt === worker.attempt &&
+  return !!run && serverRun(run) && serverRun(worker) && run.status === status && run.lease_id === worker.lease_id && run.attempt === worker.attempt &&
     !!run.lease_until && Date.parse(run.lease_until) > Date.now();
 }
 
@@ -27,16 +27,17 @@ export async function claim(owner: string) {
   return (await transaction(owner, async (tx, limits) => {
     if (limits.active_run_id) {
       const row = await tx.one("work_agent_runs", { run_id: limits.active_run_id });
-      if (!row || !row.lease_until || Date.parse(row.lease_until) > Date.now()) { return null; }
+      if (row && expireDevice(tx, row)) { return "released" as const; }
+      if (!row || !serverRun(row) || !row.lease_until || Date.parse(row.lease_until) > Date.now()) { return null; }
       const value = row.status === "running" ? terminal(row, "unknown", "OUTCOME_UNKNOWN") :
         retry(row, "LEASE_EXPIRED", limits.queued_count);
       tx.put("work_agent_runs", value);
       return "released" as const;
     }
-    const queue = await tx.rows("work_agent_runs", { status: "queued" }, 5);
+    const queue = await tx.serverQueue();
     queue.sort((a, b) => a.available_at.localeCompare(b.available_at) || a.created_at.localeCompare(b.created_at) || a.run_id.localeCompare(b.run_id));
     const row = queue[0];
-    if (!row) { return null; }
+    if (!row || !serverRun(row)) { return null; }
     if (Date.parse(row.created_at) + DAY <= Date.now() || !workEnabled(owner)) {
       tx.put("work_agent_runs", terminal(row, "cancelled", workEnabled(owner) ? "EXPIRED" : "WORK_DISABLED"));
       return "released" as const;

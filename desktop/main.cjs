@@ -1,4 +1,6 @@
-const { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, screen, shell } = require('electron');
+const { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, screen, shell, powerMonitor, dialog, safeStorage } = require('electron');
+const { createWorkDevice } = require('./work-device.cjs');
+const { bindTrayLifecycle } = require('./tray-lifecycle.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
@@ -167,6 +169,8 @@ if (!gotLock) {
     cliAi = createCliAi({
       defaultDirectory: path.join(app.getPath('userData'), 'ai-workspace'),
       settings: prefs.cliAi,
+      showWorkDialog: options => dialog.showMessageBox(options),
+      workDevice: createWorkDevice({ origin, directory: app.getPath('userData'), safeStorage, showDialog: options => dialog.showMessageBox(options) }),
       save: (settings) => { prefs.cliAi = settings; savePrefs(); },
       onStatus: (status) => { if (state.aiProvider === status.provider) publish({ terminalAi: status, terminalModel: cliAi.config(status.provider).model }); },
     });
@@ -268,7 +272,7 @@ if (!gotLock) {
       console.log('Window visible:', win?.isVisible(), 'Bounds:', win?.getBounds());
     }
   }).catch((error) => { console.error(error); app.exit(1); });
-  app.on('window-all-closed', () => app.quit());
+  bindTrayLifecycle({ app, powerMonitor, getTray: () => tray });
   let restoredBeforeQuit = false;
   app.on('before-quit', (event) => {
     if (mainWindowControl.active && !restoredBeforeQuit) {

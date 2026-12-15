@@ -98,7 +98,27 @@ export interface Grant {
   expires_at: string;
   consumed_at: string | null;
 }
+export interface DeviceScope {
+  executionTarget: "device";
+  executor: "codex_cli" | "claude_cli";
+  channel: "web";
+  resultMode: "document";
+  deviceId: string;
+  deviceGeneration: number;
+  model: string;
+  accountGeneration: number;
+  billingRevision: number;
+  billingMode: "subscription";
+  confirmUnknownRemaining: boolean;
+  preparedHash: string;
+  approvalHash: string;
+  bytes: number;
+  deadlineAt: string;
+  draftRef?: Record<string, unknown>;
+}
+
 export interface Run {
+  execution_target?: "server" | "device";
   run_id: string;
   task_id: string;
   board_item_id: string;
@@ -107,7 +127,7 @@ export interface Run {
   operation: Operation;
   request_id: string;
   fingerprint: string;
-  scope: RunScope & { notification?: string };
+  scope: RunScope & { notification?: string; executionTarget?: "server" | "device" } & Partial<Omit<DeviceScope, "executionTarget">>;
   grant_id: string | null;
   prompt: string | null;
   status: RunStatus;

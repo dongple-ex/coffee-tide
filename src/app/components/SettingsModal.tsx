@@ -31,6 +31,7 @@ export interface SettingsModalProps {
   onClose: () => void;
   onSignout: () => void;
   accountEmail?: string;
+  accountOwner?: string;
   onDeleteAccount: () => Promise<void>;
   theme?: Theme;
   onChangeTheme?: (theme: Theme) => void;
@@ -119,6 +120,7 @@ export function SettingsModal({
   onClose,
   onSignout,
   accountEmail,
+  accountOwner,
   onDeleteAccount,
   theme = "dark",
   onChangeTheme,
@@ -419,6 +421,7 @@ export function SettingsModal({
         {activeTab === "connections" && (
           <div id="settings-panel-connections" role="tabpanel" aria-labelledby="settings-tab-connections" className={styles.settingsTabPanel}>
             <ConnectionsSection
+              accountOwner={accountOwner}
               connections={connections}
               errors={errors}
               driveBackupEnabled={driveBackupEnabled}

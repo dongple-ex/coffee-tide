@@ -5,6 +5,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createServerClient, type CookieOptions } from "@supabase/ssr";
 import { SESSION_COOKIE, SESSION_EXPIRY_COOKIE } from "@/lib/auth/cookieNames";
 import { decryptSession } from "@/lib/auth/session";
+import { isDevicePath } from "@/lib/work/devicePlan";
 import { getSupabasePublicConfig } from "@/lib/supabase/config";
 
 const MAX_SESSION_CHUNKS = 5;
@@ -51,7 +52,8 @@ export default async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
   let response = NextResponse.next({ request });
-  if (STATELESS_WEBHOOK_PATHS.includes(pathname)) {
+  if (STATELESS_WEBHOOK_PATHS.includes(pathname) ||
+      (request.method === "POST" && !request.nextUrl.search && isDevicePath(pathname))) {
     return response;
   }
   let hasSupabaseUser = false;

@@ -3,7 +3,7 @@ import { requireSupabaseUser } from "@/lib/supabase/server";
 import { workRoute, withWorkSession } from "@/lib/work/http";
 import { attachDocument, recoverDocuments } from "@/lib/work/attach";
 import { processRequests } from "@/lib/work/executor";
-import { cancelRun, markRead, runDetail } from "@/lib/work/runs";
+import { cancelRun, markRead, runDetail, runStatus } from "@/lib/work/runs";
 import { decide } from "@/lib/work/decision";
 import { ensure, exact, id, workEnabled, WorkError } from "@/lib/work/protocol";
 
@@ -13,6 +13,12 @@ type Context = { params: Promise<{ parts: string[] }> };
 
 export async function GET(request: Request, { params }: Context) {
   const { parts } = await params;
+  if (parts.length === 2 && parts[1] === "status") {
+    return workRoute(request, requireSupabaseUser(), (tx, body) => {
+      exact(body, []);
+      return runStatus(tx, id(parts[0]));
+    });
+  }
   return workRoute(request, requireSupabaseUser(), (tx, body) => {
     ensure(parts.length === 1, 404, "NOT_FOUND", "실행 경로를 확인해 주세요.");
     exact(body, ["includeBoard"]);

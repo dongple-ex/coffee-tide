@@ -29,6 +29,7 @@ export class WorkStore {
   private readonly items = new Map<string, Data>();
   private readonly changes: Change[] = [];
   private board?: BoardWrite;
+  private localCard?: { agentId: string; agentRevision: number; bindingRevision: number; policyVersion: number };
   private rebased = false;
   private deadline?: number;
   private initial?: Limits;
@@ -57,6 +58,13 @@ export class WorkStore {
     return rows as Stored<Tables[T]>[];
   }
 
+  async serverQueue() {
+    const rows = available(await this.db.from("work_agent_runs").select("*").eq("user_id", this.owner)
+      .eq("status", "queued").or("scope->executionTarget.is.null,scope->>executionTarget.eq.server").limit(6));
+    ensure(rows.length <= 5, 503, "INCOMPLETE", "대기 중인 서버 요청 수를 확인할 수 없습니다.");
+    return rows as Stored<Tables["work_agent_runs"]>[];
+  }
+
   async load(ids: string[]) {
     const missing = [...new Set(ids)].filter(key => !this.items.has(key));
     for (let i = 0; i < missing.length; i += 10) {
@@ -82,6 +90,8 @@ export class WorkStore {
     this.deadline = undefined;
   }
 
+  get validUntil() { return this.deadline; }
+
   before(time: string | number) {
     const at = typeof time === "string" ? Date.parse(time) : time;
     ensure(Number.isFinite(at) && at > Date.now(), 410, "EXPIRED", "사용 기한이 지났습니다. 현재 자료를 다시 확인해 주세요.");
@@ -93,7 +103,7 @@ export class WorkStore {
     for (const key of ["user_id", "updated_at", "created_at"]) { delete row[key]; }
     if (table === "work_input_grants" || table === "work_request_receipts") { delete row.task_id; }
     if (table === "work_agent_runs") {
-      for (const key of ["parent_run_id", "parent_output_revision", "memory_refs"]) { delete row[key]; }
+      for (const key of ["parent_run_id", "parent_output_revision", "memory_refs", "execution_target"]) { delete row[key]; }
     }
     this.changes.push({ table, op: "put", row });
   }
@@ -108,6 +118,11 @@ export class WorkStore {
     this.board = { id: item.id, version: item.version, attributes: item.attributes, cardId, documentId, attachRunId };
   }
 
+  writeLocalCard(item: WorkspaceItem, cardId: string, documentId: string, assignment: NonNullable<WorkStore["localCard"]>) {
+    this.writeBoard(item, cardId, documentId);
+    this.localCard = assignment;
+  }
+
   async finish() {
     const revision = found(this.initial).revision;
     if (!this.changes.length && !this.board) {
@@ -117,9 +132,9 @@ export class WorkStore {
       if (this.deadline) { this.before(this.deadline); }
       return { retry: false };
     }
-    const result = available(await this.db.rpc("work_commit", {
+    const result = available(await this.db.rpc(this.localCard ? "work_commit_local_card" : "work_commit", {
       p_user: this.owner, p_revision: revision, p_items: [...this.items.values()],
-      p_changes: this.changes, p_board: this.board ?? null, p_deadline: this.deadline ? new Date(this.deadline).toISOString() : null,
+      p_changes: this.changes, p_board: this.localCard ? { ...this.board, ...this.localCard } : this.board ?? null, p_deadline: this.deadline ? new Date(this.deadline).toISOString() : null,
     })) as { ok: boolean; revision?: number; code?: string; board?: Data };
     if (result.ok) {
       ensure(result.revision === revision + 1 && (!this.board || result.board?.id === this.board.id),

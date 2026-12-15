@@ -65,6 +65,29 @@ afterEach(() => {
 });
 
 describe("업무 캔버스 동기화", () => {
+  it("PC 저장 실패가 일반 오프라인 동기화 대기열에 남지 않는다", async () => {
+    const sync = syncFor("usr_a", "account-a");
+    const write = vi.fn(async () => { throw new Error("기기 응답 저장 중단"); });
+    const registered = vi.fn();
+    vi.mocked(idbGetItems).mockResolvedValue([board]);
+    await expect(sync.syncBoard(board, board, registered, write)).rejects.toThrow("기기 응답 저장 중단");
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(registered).not.toHaveBeenCalled();
+    expect(queueMutation).not.toHaveBeenCalled();
+    expect(flushMutationQueue).not.toHaveBeenCalled();
+    expect(idbReplaceItems).not.toHaveBeenCalled();
+  });
+
+  it("기기의 미전송 변경이 있으면 PC 결과를 쓰지 않는다", async () => {
+    const sync = syncFor("usr_a", "account-a");
+    const write = vi.fn();
+    vi.mocked(idbGetItems).mockResolvedValue([board]);
+    vi.mocked(idbGetMutations).mockResolvedValue([{ itemId: board.id } as Awaited<ReturnType<typeof idbGetMutations>>[number]]);
+    await expect(sync.syncBoard(board, board, vi.fn(), write)).resolves.toMatchObject({ status: "rejected" });
+    expect(write).not.toHaveBeenCalled();
+    expect(queueMutation).not.toHaveBeenCalled();
+  });
+
   it("게스트는 인증 쿠키가 먼저 생겨도 기기 저장만 수행한다", async () => {
     const sync = syncFor("guest");
     await sync.fetchUserData({ items: [task, board], widgets: [], rules: [], dismissedIds: [] });

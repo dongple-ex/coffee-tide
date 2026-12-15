@@ -1,4 +1,6 @@
 const fs = require('node:fs');
+const { createWorkCli } = require('./work-cli.cjs');
+const { maxSession } = require('./claude-max.cjs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { claudeAccount, codexAccount, codexAccountProtocol, usageFor } = require('./cli-account.cjs');
@@ -81,12 +83,21 @@ function outputError(text) {
   return new CliAiError('터미널 AI 요청에 실패했습니다. CLI 로그인·모델 설정과 터미널에서의 실행 상태를 확인해 주세요.', 502);
 }
 
-function parseReply(provider, stdout) {
+function responseModel(models) {
+  const [name] = models;
+  return typeof name === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}$/.test(name) &&
+    models.every(value => value === name) ? name : undefined;
+}
+
+function parseReply(provider, stdout, workModels) {
   if (provider === 'claude_cli') {
     let value;
     try { value = JSON.parse(stdout.trim()); } catch { throw new CliAiError('Claude Code 응답이 올바른 JSON 형식이 아닙니다.', 502); }
     if (value.is_error || (value.subtype && value.subtype !== 'success')) throw outputError(`${value.result || ''} ${JSON.stringify(value.errors || [])}`);
     if (typeof value.result !== 'string' || !value.result.trim()) throw new CliAiError('Claude Code가 답변을 반환하지 않았습니다.', 502);
+    if (workModels) {
+      return { answer: value.result.trim(), model: responseModel(value.model === undefined ? workModels : [...workModels, value.model]) };
+    }
     return { answer: value.result.trim(), model: typeof value.model === 'string' ? value.model : undefined };
   }
   let answer = '';
@@ -95,14 +106,18 @@ function parseReply(provider, stdout) {
     let event;
     try { event = JSON.parse(line); } catch { throw new CliAiError('Codex CLI 응답이 올바른 JSONL 형식이 아닙니다.', 502); }
     if (event.type === 'turn.failed' || event.type === 'error') throw outputError(event.message || event.error?.message || '');
+    if (workModels && event.type === 'turn.completed' && event.model !== undefined) { workModels.push(event.model); }
+    if (workModels && event.type === 'item.completed' && event.item?.type === 'agent_message' && event.item.model !== undefined) {
+      workModels.push(event.item.model);
+    }
     if (event.type === 'turn.completed') completed = true;
     if (event.type === 'item.completed' && event.item?.type === 'agent_message' && typeof event.item.text === 'string') answer = event.item.text.trim();
   }
   if (!completed || !answer) throw new CliAiError('Codex CLI가 완료된 답변을 반환하지 않았습니다.', 502);
-  return { answer };
+  return workModels ? { answer, model: responseModel(workModels) } : { answer };
 }
 
-function createCliAi({ defaultDirectory, settings = {}, save = () => {}, onStatus = () => {}, spawnProcess = spawn, timeoutMs = 120000, modelTimeoutMs = 15000, loadClaudeSdk, resolve = resolveExecutable, platform = process.platform, env = process.env }) {
+function createCliAi({ defaultDirectory, settings = {}, save = () => {}, onStatus = () => {}, spawnProcess = spawn, timeoutMs = 120000, modelTimeoutMs = 15000, loadClaudeSdk, readWorkBilling, showWorkDialog, workDevice, resolve = resolveExecutable, platform = process.platform, env = process.env }) {
   fs.mkdirSync(defaultDirectory, { recursive: true });
   const configs = {};
   for (const provider of PROVIDERS) {
@@ -121,10 +136,10 @@ function createCliAi({ defaultDirectory, settings = {}, save = () => {}, onStatu
     onStatus(snapshot(provider));
     return snapshot(provider);
   };
-  const exclusive = async (provider, id, work) => {
+  const exclusive = async (provider, id, owner, work) => {
     config(provider);
     if (operation || active) throw new CliAiError('터미널 AI가 답변 중입니다. 완료하거나 취소한 뒤 다시 보내 주세요.', 409);
-    const owned = { id, cancelled: false };
+    const owned = { id, owner, cancelled: false, controller: new AbortController() };
     operation = owned;
     try { return await work(); } finally { if (operation === owned) operation = null; }
   };
@@ -139,17 +154,20 @@ function createCliAi({ defaultDirectory, settings = {}, save = () => {}, onStatu
     try { if (!fs.statSync(cwd).isDirectory()) throw new Error(); } catch { throw new CliAiError('작업 폴더가 존재하지 않습니다.'); }
     return { executable: resolve(provider, current.executablePath), cwd, model: current.model };
   };
-  const cancel = (requestId) => {
+  const cancel = (requestId, owner) => {
+    const revoked = work.cancel(requestId, owner);
+    if (operation?.owner !== owner) { return revoked; }
     if (operation && (!requestId || operation.id === requestId)) {
       operation.cancelled = true;
+      operation.controller.abort();
       active?.abort(new CliAiError('터미널 AI 요청을 취소했습니다.', 409));
       return true;
     }
-    if (!active || (requestId && active.id !== requestId)) return false;
+    if (!active || (requestId && active.id !== requestId)) { return revoked; }
     active.abort(new CliAiError('터미널 AI 요청을 취소했습니다.', 409));
     return true;
   };
-  const run = (requestId, executable, args, cwd, input, limit, protocol, acceptedCodes = [0]) => {
+  const run = (requestId, executable, args, cwd, input, limit, protocol, acceptedCodes = [0], childEnv) => {
     if (operation?.cancelled) throw new CliAiError('터미널 AI 요청을 취소했습니다.', 409);
     if (active) throw new CliAiError('터미널 AI가 답변 중입니다. 완료하거나 취소한 뒤 다시 보내 주세요.', 409);
     return new Promise((resolveRun, reject) => {
@@ -178,7 +196,7 @@ function createCliAi({ defaultDirectory, settings = {}, save = () => {}, onStatu
       };
       active = { id: requestId, abort: stop };
       try {
-        child = spawnProcess(executable, args, { cwd, shell: false, windowsHide: true, detached: platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'] });
+        child = spawnProcess(executable, args, { cwd, ...(childEnv ? { env: childEnv } : {}), shell: false, windowsHide: true, detached: platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'] });
         child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
         child.stdout.on('data', text => {
           bytes += Buffer.byteLength(text);
@@ -205,28 +223,44 @@ function createCliAi({ defaultDirectory, settings = {}, save = () => {}, onStatu
       } catch { finish(new CliAiError('AI 실행 파일을 시작하지 못했습니다.', 503)); }
     });
   };
-  const readAccount = async (provider, requestId) => {
+  const readAccount = async (provider, requestId, plan) => {
     try {
-      const { executable, cwd } = execution(provider);
+      const { executable, cwd } = plan ?? execution(provider);
       let account;
+      const checkBilling = plan && !readWorkBilling;
       if (provider === 'claude_cli') {
-        account = claudeAccount(JSON.parse(await run(requestId, executable, ['auth', 'status'], cwd, '', 15000, undefined, [0, 1])));
+        if (checkBilling && plan.maxFlags) {
+          return (await maxSession(run, requestId, plan, 15000)).account;
+        }
+        const args = checkBilling ? ['auth', 'status', '--json'] : ['auth', 'status'];
+        const value = JSON.parse(await run(requestId, executable, args, cwd, '', 15000, undefined, [0, 1], plan?.env));
+        account = claudeAccount(value);
+        if (checkBilling) { account.firstParty = value.apiProvider === 'firstParty' && !value.apiKeySource; }
       } else {
-        const protocol = codexAccountProtocol();
-        await run(requestId, executable, ['app-server', '--listen', 'stdio://', '-c', 'model_provider="openai"'], cwd, '', 15000, protocol);
-        account = codexAccount(protocol.result(), Boolean(env.CODEX_API_KEY));
+        const protocol = codexAccountProtocol(checkBilling ? plan.model : undefined);
+        await run(requestId, executable, ['app-server', '--listen', 'stdio://', '-c', 'model_provider="openai"'], cwd, '', 15000, protocol, [0], plan?.env);
+        const value = protocol.result();
+        account = codexAccount(value, Boolean(env.CODEX_API_KEY));
+        if (checkBilling && protocol.billing()) { account = { ...account, ...protocol.billing() }; }
       }
+      if (plan) { return account; }
       const previous = snapshot(provider);
       const sameAccount = JSON.stringify(previous.account) === JSON.stringify(account);
       return updateStatus(provider, { account, checkedAt: new Date().toISOString(), verifiedAt: sameAccount ? previous.verifiedAt : null, lastError: sameAccount ? previous.lastError : undefined });
     } catch (error) {
-      if (operation?.cancelled) throw error;
+      if (operation?.cancelled) { throw error; }
+      if (plan) { return { loggedIn: null }; }
       return updateStatus(provider, { account: { loggedIn: null }, checkedAt: new Date().toISOString(), verifiedAt: null, lastError: '계정 정보를 확인하지 못했습니다. 일반 터미널에서 로그인 상태를 확인해 주세요.' });
     }
   };
+  const work = createWorkCli({ defaultDirectory, env, execution, buildArguments, readAccount, readWorkBilling, showWorkDialog, workDevice, CliAiError });
   return {
     config,
-    models: (provider) => exclusive(provider, `models-${Date.now()}`, async () => {
+    setupWorkDevice: workDevice?.setup,
+    workState: work.state,
+    workStatus: (data, owner) => exclusive(data.provider, data.requestId, owner, () => work.status(data, owner, operation.controller.signal)),
+    confirmWork: (data, owner) => exclusive(data.provider, data.requestId, owner, () => work.confirm(data, owner, operation.controller.signal)),
+    models: (provider, owner) => exclusive(provider, `models-${Date.now()}`, owner, async () => {
       const requestId = operation.id;
       try {
         const { executable, cwd } = execution(provider);
@@ -249,7 +283,7 @@ function createCliAi({ defaultDirectory, settings = {}, save = () => {}, onStatu
         throw new CliAiError('모델 목록을 조회하지 못했습니다. CLI를 업데이트하거나 로그인 상태를 확인해 주세요. 모델 이름을 직접 입력할 수도 있습니다.', 502);
       }
     }),
-    status: (provider, refresh = false) => refresh ? exclusive(provider, `account-${Date.now()}`, () => readAccount(provider, operation.id)) : snapshot(provider),
+    status: (provider, refresh = false, owner) => refresh ? exclusive(provider, `account-${Date.now()}`, owner, () => readAccount(provider, operation.id)) : snapshot(provider),
     configure(provider, value) {
       if (active || operation) throw new CliAiError('답변 중에는 실행 설정을 변경할 수 없습니다.', 409);
       config(provider);
@@ -257,27 +291,45 @@ function createCliAi({ defaultDirectory, settings = {}, save = () => {}, onStatu
       const old = configs[provider];
       configs[provider] = next;
       try { execution(provider); save({ ...configs }); } catch (error) { configs[provider] = old; throw error; }
-      if (JSON.stringify(old) !== JSON.stringify(next)) { delete statuses[provider]; onStatus(snapshot(provider)); }
+      if (JSON.stringify(old) !== JSON.stringify(next)) { work.invalidate(); delete statuses[provider]; onStatus(snapshot(provider)); }
       return config(provider);
     },
-    async check(provider) {
-      return exclusive(provider, `check-${Date.now()}`, async () => {
+    async check(provider, owner) {
+      return exclusive(provider, `check-${Date.now()}`, owner, async () => {
         const { executable, cwd } = execution(provider);
         const version = (await run(operation.id, executable, ['--version'], cwd, '', 10000)).trim();
         if (!version || version.length > 200) throw new CliAiError('CLI 버전 확인에 실패했습니다.', 502);
         return { provider, executable, version, installed: true };
       });
     },
-    async chat({ provider, requestId, prompt }) {
+    async chat(data, owner) {
+      const { provider, requestId, prompt } = data;
       if (typeof requestId !== 'string' || !/^[a-f0-9-]{36}$/i.test(requestId) || typeof prompt !== 'string' || !prompt.trim() || prompt.includes('\0') || Buffer.byteLength(prompt) > 48000) {
         throw new CliAiError('질문 형식 또는 크기를 확인해 주세요.');
       }
-      return exclusive(provider, requestId, async () => {
+      return exclusive(provider, requestId, owner, async () => {
+        const startedAt = Date.now();
+        const remaining = () => Math.max(1, timeoutMs - (Date.now() - startedAt));
+        if (work.handles(data)) {
+          return work.chat(data, owner, async (plan, authorize) => {
+            if (plan.maxFlags) {
+              if (!authorize) { throw new CliAiError('Claude Max 승인을 다시 확인해 주세요.', 409); }
+              const { result, sent, responseModels } = await maxSession(run, requestId, plan, remaining(), account => {
+                if (operation?.cancelled) { throw new CliAiError('업무 작성을 취소했습니다.', 409); }
+                authorize(account);
+              }, prompt);
+              if (!sent) { throw new CliAiError('업무 요청의 승인 조건을 확인하지 못했습니다. Claude Max 계정과 구독 사용량을 다시 확인해 주세요.', 409); }
+              if (!result) { throw new CliAiError('Claude Max 작성 결과를 확인하지 못했습니다.', 502); }
+              return { ...parseReply(provider, JSON.stringify(result), responseModels), provider, requestId, configuredModel: plan.model };
+            }
+            const stdout = await run(requestId, plan.executable, plan.args, plan.cwd, prompt, remaining(), undefined, [0], plan.env);
+            return { ...parseReply(provider, stdout, []), provider, requestId, configuredModel: plan.model };
+          }, operation.controller.signal, () => cancel(requestId, owner));
+        }
         try {
-          const startedAt = Date.now();
           const { executable, cwd, model } = execution(provider);
           await readAccount(provider, requestId);
-          const stdout = await run(requestId, executable, buildArguments(provider, model), cwd, prompt, Math.max(1, timeoutMs - (Date.now() - startedAt)));
+          const stdout = await run(requestId, executable, buildArguments(provider, model), cwd, prompt, remaining());
           const reply = parseReply(provider, stdout);
           const status = updateStatus(provider, { verifiedAt: new Date().toISOString(), lastError: undefined });
           return { ...reply, provider, requestId, status, ...(model ? { model } : {}) };
@@ -288,7 +340,7 @@ function createCliAi({ defaultDirectory, settings = {}, save = () => {}, onStatu
       });
     },
     cancel,
-    close: () => cancel(),
+    close: () => { work.invalidate(); return cancel(undefined, operation?.owner); },
   };
 }
 

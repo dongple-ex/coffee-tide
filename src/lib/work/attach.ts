@@ -3,6 +3,7 @@ import { addWorkCard, assertBoardSize, withBoard } from "../canvas/workCanvas";
 import type { WorkspaceItem } from "../data/contracts";
 import { taskBoard } from "./access";
 import { scopeInput } from "./context";
+import { previousDraft } from "./localDraftServer";
 import { ensure, exact, fingerprint, found, integer, requireEnabled, revisionMatches, WorkError, type Data } from "./protocol";
 import type { Output, Run } from "./records";
 import { available, transaction, type WorkStore } from "./store";
@@ -64,7 +65,14 @@ async function attach(tx: WorkStore, runId: string, input?: Data, issue?: string
   let verified;
   try {
     verified = await scopeInput(tx, run.scope, "read");
+    if (run.scope.executionTarget === "device" && run.scope.draftRef) {
+      await previousDraft(tx, verified.ctx, run.scope, run.scope.draftRef);
+    }
   } catch (error) {
+    if (!input && run.scope.executionTarget === "device" && run.scope.draftRef && error instanceof WorkError &&
+        [409, 410, 422].includes(error.status) && error.code !== "ASSIGNMENT_CHANGED") {
+      return hold(tx, run, output, error.code);
+    }
     if (input || !(error instanceof WorkError) || !([403, 404].includes(error.status) || error.code === "ASSIGNMENT_CHANGED")) {
       throw error;
     }
@@ -73,6 +81,9 @@ async function attach(tx: WorkStore, runId: string, input?: Data, issue?: string
     return { runId, attachment: "revoked", reason: error.code };
   }
   const { ctx, changed } = verified;
+  if (!input && run.scope.executionTarget === "device" && ctx.item.version !== run.scope.expectedVersions.board) {
+    return hold(tx, run, output, "DOCUMENT_CHANGED");
+  }
   if (changed || issue) { return hold(tx, run, output, changed ? "SOURCE_CHANGED" : found(issue)); }
   const { cardId, documentId } = documentKeys(runId);
   if (ctx.board.cards.some(card => card.id === cardId || card.document?.id === documentId)) {

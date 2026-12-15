@@ -12,7 +12,7 @@ function reply(data: unknown, status = 200) {
   return NextResponse.json(data, { status, headers: { "Cache-Control": "private, no-store" } });
 }
 
-async function read(request: Request): Promise<Data> {
+async function read(request: Request, limit = 65_536): Promise<Data> {
   const query = new URL(request.url).searchParams;
   if (request.method === "DELETE") {
     const first = await request.body?.getReader().read();
@@ -27,7 +27,6 @@ async function read(request: Request): Promise<Data> {
   }
   ensure(!query.size && request.headers.get("content-type")?.split(";")[0] === "application/json",
     400, "INVALID_BODY", "JSON으로 요청해 주세요.");
-  const limit = 65_536;
   ensure(Number(request.headers.get("content-length") ?? "0") <= limit, 413, "INPUT_TOO_LARGE", "요청 크기를 줄여 주세요.");
   const packed = await request.text();
   ensure(Buffer.byteLength(packed) <= limit, 413, "INPUT_TOO_LARGE", "요청 크기를 줄여 주세요.");
@@ -41,6 +40,7 @@ async function read(request: Request): Promise<Data> {
 function pending(data: unknown): boolean {
   if (!data || typeof data !== "object") { return false; }
   if ("items" in data && Array.isArray(data.items)) { return data.items.some(pending); }
+  if ("executionTarget" in data && data.executionTarget !== "server") { return false; }
   return "status" in data && ["queued", "claimed", "running"].includes(String(data.status));
 }
 
@@ -53,7 +53,7 @@ function waitingDocuments(data: unknown): string[] {
 
 export async function workRoute<T>(request: Request, session: Promise<SupabaseUserContext>,
   handler: (tx: WorkStore, body: Data, queued: number) => Promise<T>,
-  options: { status?: number; process?: boolean; clean?: boolean } = {}) {
+  options: { status?: number; process?: boolean; clean?: boolean; maxBytes?: number } = {}) {
   return withWorkSession(request, session, async (owner, body) => {
     const { value, board } = await transaction(owner, (tx, limits) => handler(tx, body, limits.queued_count));
     if (options.process) {
@@ -68,16 +68,16 @@ export async function workRoute<T>(request: Request, session: Promise<SupabaseUs
       });
     }
     return board ? { ...value, board } : value;
-  }, options.status);
+  }, options.status, options.maxBytes);
 }
 
 export async function withWorkSession(request: Request, session: Promise<SupabaseUserContext>,
-  handler: (owner: string, data: Data) => Promise<unknown>, status = 200) {
+  handler: (owner: string, data: Data) => Promise<unknown>, status = 200, maxBytes?: number) {
   try {
     const auth = await session;
     ensure(auth.ok && request.headers.get("x-ct-owner") === auth.user.id, 401, "SESSION_CHANGED", "계정을 다시 확인해 주세요.");
     ensure(request.headers.get("sec-fetch-site") !== "cross-site", 403, "INVALID_ORIGIN", "같은 앱에서 요청해 주세요.");
-    return reply(await handler(auth.user.id, await read(request)), status);
+    return reply(await handler(auth.user.id, await read(request, maxBytes)), status);
   } catch (error) {
     if (error instanceof WorkError) {
       return reply({ error: error.message, code: error.code, retryable: error.retryable }, error.status);

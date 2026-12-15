@@ -42,6 +42,7 @@ export function DesktopBaristaConnector({
   const [token, setToken] = useState<string | null>(null);
   const [canControlWindow, setCanControlWindow] = useState(false);
   const [supportsTerminalAi, setSupportsTerminalAi] = useState(false);
+  const [workInputVersion, setWorkInputVersion] = useState<1>();
   const [supportsDesktopChat, setSupportsDesktopChat] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -61,8 +62,8 @@ export function DesktopBaristaConnector({
 
   useEffect(() => {
     if (!token) return;
-    return registerTerminalAi(token, supportsTerminalAi);
-  }, [token, supportsTerminalAi]);
+    return registerTerminalAi(token, supportsTerminalAi, workInputVersion);
+  }, [token, supportsTerminalAi, workInputVersion]);
 
   useEffect(() => {
     if (!token) return;
@@ -212,6 +213,7 @@ export function DesktopBaristaConnector({
       if (!response.ok || typeof data.token !== "string") throw new Error(data.error || "연결하지 못했습니다.");
       setCanControlWindow(data.windowControl === true);
       setSupportsTerminalAi(data.terminalAi === true);
+      setWorkInputVersion(data.workInputVersion === 1 ? 1 : undefined);
       setSupportsDesktopChat(data.desktopChat === true);
       setToken(data.token); setCode("");
     } catch (cause) {

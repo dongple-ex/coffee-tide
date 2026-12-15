@@ -622,7 +622,7 @@ export function useCloudSync(ownerScope: string = "guest", ownerId?: string, onB
   }, [session, updateProvider]);
 
   const syncBoard = useCallback(async (
-    previous: WorkspaceItem, next: WorkspaceItem, onQueued: () => void,
+    previous: WorkspaceItem, next: WorkspaceItem, onQueued: () => void, confirmedWrite?: () => Promise<WorkspaceItem>,
   ): Promise<BoardSyncResult> => {
     const changedAccount = "계정이 변경되었습니다. 현재 계정에서 문서를 다시 열어 주세요.";
     const id = next.id;
@@ -630,6 +630,31 @@ export function useCloudSync(ownerScope: string = "guest", ownerId?: string, onB
     if (ownerScope === "guest" || activeSession.current !== session || localCollision.current || id !== previous.id ||
         !board || !canMergeBoard(previous, next) || session.deleted.has(id)) {
       return { status: "rejected", error: "계정과 원래 캔버스의 연결 및 삭제 여부를 확인해 주세요." };
+    }
+    if (confirmedWrite) {
+      assertBoardSize(board, next);
+      const clean = await withSyncLock(ownerScope, "storage", async () => {
+        const [items, mutations, conflicts] = await Promise.all([
+          idbGetItems(ownerScope), idbGetMutations(ownerScope), idbGetConflicts(ownerScope),
+        ]);
+        const local = items.find(row => row.id === id);
+        return !mutations.some(row => row.itemId === id) && !conflicts.some(row => row.itemId === id && !row.resolved) &&
+          (!local || (local.version === previous.version && !hasItemChanged(local, previous)));
+      });
+      if (!clean || activeSession.current !== session || session.explicit.has(id) || session.deleted.has(id) || localCollision.current) {
+        return { status: "rejected", error: "보드 동기화와 기기의 변경을 확인한 뒤 다시 저장해 주세요." };
+      }
+      session.explicit.set(id, { previous, next });
+      try {
+        const serverItem = await confirmedWrite();
+        if (activeSession.current !== session || session.deleted.has(id)) { return { status: "rejected", error: changedAccount }; }
+        if (serverItem.id !== id || serverItem.version !== previous.version + 1 || !canMergeBoard(previous, serverItem)) {
+          return { status: "rejected", error: "서버의 저장 결과를 확인해 주세요." };
+        }
+        return { status: "applied", serverItem };
+      } finally {
+        if (session.explicit.get(id)?.next === next) { session.explicit.delete(id); }
+      }
     }
     session.explicit.set(id, { previous, next });
     try {

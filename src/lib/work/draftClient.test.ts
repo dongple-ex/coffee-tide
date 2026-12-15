@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { addWorkCard, createBoardItem, readBoard, withBoard } from "@/lib/canvas/workCanvas";
+import { readPanelDraft, savePanelDraft } from "./client";
 import type { WorkBinding, WorkExcerpt, WorkRun } from "./client";
-import { draftDetail, draftInBoard, draftKey, draftPending, draftRequest, matchesDraftCard } from "./draftClient";
+import { draftDetail, draftInBoard, draftKey, draftPending, draftRequest, draftReceipts, matchesDraftCard } from "./draftClient";
 
 const task = { id: "a", title: "비공개 업무", content: "업무 본문", source: "manual" as const,
   created_at: "2026-12-14T00:00:00Z", author: { name: "나" }, url: "" };
@@ -24,6 +25,34 @@ const run: WorkRun = {
 afterEach(() => { vi.unstubAllGlobals(); });
 
 describe("새 문서 초안", () => {
+  it("이전 키와 담당별 초안 키를 분리하고 본문이 비어도 PC 전송 상태를 보존한다", () => {
+    const key = draftKey(scope, agent.agentId);
+    expect(new Set([key, draftKey(scope), draftKey(scope, ""), draftKey(scope, "other")]).size).toBe(4);
+    expect(key).toContain("create_document");
+    const data = new Map<string, string>();
+    vi.stubGlobal("sessionStorage", {
+      getItem: (k: string) => data.get(k), setItem: (k: string, v: string) => data.set(k, v), removeItem: (k: string) => data.delete(k),
+    });
+    const pcPending = { workInputVersion: 1, provider: "codex_cli", requestId: crypto.randomUUID(), executionHash: "8".repeat(64) } as const;
+    savePanelDraft(key, { prompt: "", pcPending });
+    expect(readPanelDraft(key).pcPending).toEqual(pcPending);
+    expect(readPanelDraft(draftKey(scope, "other")).pcPending).toBeUndefined();
+    savePanelDraft(key, { prompt: "" });
+    expect(data.size).toBe(0);
+  });
+
+  it("접수 확인은 담당과 원래 업무의 목록만 읽고 실행을 요청하지 않는다", async () => {
+    const fetcher = vi.fn().mockResolvedValueOnce(Response.json({ items: [run, { ...run, agentId: "other" }, { ...run, taskId: "b" }] }));
+    vi.stubGlobal("fetch", fetcher);
+    expect(await draftReceipts(scope, agent.agentId, new AbortController().signal)).toEqual([run]);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    const [url, init] = fetcher.mock.calls[0];
+    expect(init.method).toBe("GET");
+    expect(Object.fromEntries(new URLSearchParams(url.split("?")[1]))).toEqual({
+      taskId: task.id, boardItemId: parent.id, operation: run.operation, agentId: agent.agentId, statusOnly: "1",
+    });
+  });
+
   it("자료가 없으면 요청문만 보내고 소유자·업무 본문·선택 구간·원본·푸시를 포함하지 않는다", async () => {
     const { identity, grant, submit } = await draftRequest(scope, 4, agent, [], draft);
     const keys = {

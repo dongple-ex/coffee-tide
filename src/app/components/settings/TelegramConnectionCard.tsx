@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { TelegramIcon } from "../brandIcons";
+import { TelegramPcSettings } from "./TelegramPcSettings";
 import styles from "../../page.module.css";
 
 interface LinkStatus {
@@ -11,7 +12,7 @@ interface LinkStatus {
   pending?: { requestId: string; displayName: string | null; telegramUserId: string | null; expiresAt: string } | null;
 }
 
-export function TelegramConnectionCard() {
+export function TelegramConnectionCard({ owner }: { owner?: string }) {
   const [status, setStatus] = useState<LinkStatus | null>(null);
   const [url, setUrl] = useState<string | null>(null);
   const [error, setError] = useState("");
@@ -70,6 +71,7 @@ export function TelegramConnectionCard() {
     </div>
     <p className={styles.connNote}>개인 채팅에서 질문하고 완료 답장을 받습니다. 일정 등록·메일 발송은 웹에서 진행해 주세요.</p>
     {status?.connected && <p>{status.displayName}</p>}
+    {status?.connected && owner && owner !== "guest" && <TelegramPcSettings owner={owner} disabled={busy} />}
     {status && !status.configured && <p>아직 Telegram 연결이 준비되지 않았습니다.</p>}
     {url && <p><a href={url} target="_blank" rel="noopener noreferrer">Telegram에서 봇 열기</a></p>}
     {status?.pending && <p>봇에서 시작을 누른 뒤 상태를 새로 확인해 주세요. 연결 요청은 10분 뒤 만료됩니다.</p>}

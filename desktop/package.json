@@ -11,11 +11,17 @@
     "prepackage": "node prepare.cjs",
     "start": "electron .",
     "test": "node --test test/*.node.cjs",
+    "pretest:rust": "node prepare-tauri.cjs",
+    "test:rust": "cargo test --locked --manifest-path src-tauri/Cargo.toml",
+    "start:tauri": "tauri dev --no-dev-server",
+    "package:tauri": "tauri build",
     "smoke": "electron . --smoke-test",
-    "package": "electron-packager . CoffeeTideBarista --platform=win32 --arch=x64 --out=dist --overwrite --asar.unpackDir=native --ignore=\"^/(test|dist|smoke-output)($|/)|^/node_modules/@anthropic-ai/claude-agent-sdk-(win32|darwin|linux)-\""
+    "package": "electron-packager . CoffeeTideBarista --platform=win32 --arch=x64 --out=dist --overwrite --asar.unpackDir=native --ignore=\"^/(test|dist|smoke-output|src-tauri)($|/)|^/node_modules/@anthropic-ai/claude-agent-sdk-(win32|darwin|linux)-\""
   },
   "devDependencies": {
     "@electron/packager": "20.3.0",
+    "@tauri-apps/cli": "2.12.6",
+    "@tauri-apps/cli-win32-x64-msvc": "2.12.6",
     "electron": "44.3.0"
   },
   "dependencies": {

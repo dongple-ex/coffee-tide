@@ -4651,6 +4651,7 @@ export default function Home() {
             setPhase("landing");
           }}
           accountEmail={authUserEmail}
+          accountOwner={documentScope}
           theme={theme}
           onChangeTheme={(nextTheme) => {
             setTheme(nextTheme);
@@ -4985,6 +4986,7 @@ export default function Home() {
           key={documentScope}
           ownerScope={documentScope}
           pushEndpoint={pushEndpoint}
+          pcProvider={copilotConfig.aiProvider === "codex_cli" || copilotConfig.aiProvider === "claude_cli" ? copilotConfig.aiProvider : undefined}
           initialTaskId={workCanvas.taskId}
           initialRun={workCanvas.run}
           tasks={workflowItems}

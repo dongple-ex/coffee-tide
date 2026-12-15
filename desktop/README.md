@@ -98,6 +98,33 @@ node desktop/scripts/cli-ai-smoke.cjs --live
 
 ## 검증 및 패키징
 
+### Rust·Tauri 로컬 빌드
+
+Tauri 버전은 창, 시스템 트레이, 왼쪽 Shift 호출, 브라우저 창 제어를 Rust로 처리합니다. 기존 HTML·CSS·JavaScript 화면과 웹 페어링 및 Claude Code·Codex CLI 연결 모듈을 사용합니다. 패키지에는 웹 연결 및 CLI 모듈용 Node.js가 포함됩니다.
+
+Windows x64에서 [Tauri 사전 요구 사항](https://v2.tauri.app/start/prerequisites/#windows)의 MSVC C++ 빌드 도구, Windows SDK, WebView2, Rust MSVC 도구 체인을 준비합니다.
+
+```powershell
+npm run desktop:install
+npm --prefix desktop run test:rust
+npm --prefix desktop run start:tauri
+npm --prefix desktop run package:tauri
+```
+
+개발 앱은 기본값으로 `http://localhost:3000`을 열며 빌드한 설치본은 운영 웹 주소를 엽니다. `COFFEETIDE_URL`로 연결할 웹 주소를 설정할 수 있습니다. Tauri 앱의 첫 설정 저장 시 기존 바리스타의 외형, 창 위치, CLI 설정을 별도 앱 데이터 폴더의 `preferences.json`에 기록합니다.
+
+Windows 설치 파일은 `desktop/src-tauri/target/release/bundle/nsis/`에서 확인할 수 있습니다. 두 앱이 같은 페어링 포트를 사용하므로 한 번에 하나만 실행합니다.
+
+#### Tauri 0.1.3의 등록 PC 작성
+
+업무 캔버스와 앱은 프로토콜, 호스트 이름, 포트가 같은 웹 주소를 사용합니다. 로컬 개발 앱의 기본 주소는 `http://localhost:3000`입니다. 웹에서 데스크톱 연결을 마친 뒤 새 초안 요청에서 CLI를 고르고 **등록 PC 사용**을 선택합니다. 최초 등록에는 웹과 PC의 등록 번호를 대조해야 합니다. 등록 후에도 매번 보낼 자료와 사용량을 확인하고 한 건만 승인합니다.
+
+- `tauri-runtime.cjs`는 기존 업무용 CLI와 서명 모듈을 사용합니다. CLI 사용량을 확인해 별도 결제 가능성을 차단하고, 자동 충전 상태를 직접 확인해야 할 때는 PC 확인창을 엽니다. 확인창을 닫거나 확인 시간이 지나면 작성하지 않습니다.
+- Windows PowerShell과 현재 Windows 사용자의 데이터 보호 기능(DPAPI)으로 기기 키를 보관합니다. 기존 앱의 CLI 설정은 읽을 수 있지만 기기 등록은 이 앱의 별도 프로필을 사용합니다. 확인창이나 키 보호 기능을 사용할 수 없으면 해당 작업을 중단합니다.
+- `node desktop/prepare-tauri.cjs`는 보조 프로세스와 화면 파일을 준비합니다. 실행본에는 해당 버전의 `runtime` 폴더가 함께 있어야 합니다. `npm run desktop:test`로 페어링, 기기 키 복원과 승인 거부를 확인할 수 있습니다.
+
+### Electron 실행본
+
 ```powershell
 npm run desktop:test
 npm --prefix desktop run smoke

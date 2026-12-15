@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { validWebhookSecret } from "@/lib/telegram/config";
 import { telegramDb, tokenHash, type TelegramEvent } from "@/lib/telegram/store";
 import { sendTelegram } from "@/lib/telegram/sender";
+import { receiveChannel } from "@/lib/work/channel";
 import { processTelegramEvent } from "@/lib/telegram/worker";
 
 export const maxDuration = 300;
@@ -29,6 +30,14 @@ export async function POST(request: Request) {
   }
   const text = message.text.trim();
   if (!text || text.length > 2000) { return NextResponse.json({ ok: true }); }
+  const now = Date.now() / 1000;
+  const reply = message.reply_to_message;
+  if (message.forward_origin || message.forward_date || message.forward_from || message.sender_chat || message.via_bot ||
+      message.is_automatic_forward || message.external_reply || message.business_connection_id || message.sender_business_bot ||
+      !Number.isSafeInteger(message.date) || message.date <= now - 600 || message.date > now + 60 ||
+      (reply && (reply.chat?.id !== message.chat.id || !Number.isSafeInteger(reply.message_id) || reply.message_id <= 0))) {
+    return NextResponse.json({ ok: true });
+  }
   const chat = String(message.chat.id);
   const actor = String(message.from.id);
   try {
@@ -43,15 +52,13 @@ export async function POST(request: Request) {
         : "연결 링크가 만료되었거나 사용할 수 없습니다. CoffeeTide 설정에서 다시 시작해 주세요.");
       return NextResponse.json({ ok: true });
     }
-    const { data, error } = await telegramDb().rpc("telegram_claim_event", {
-      p_update: body.update_id, p_actor: actor, p_chat: chat, p_question: text,
-    });
-    if (error || !data) { throw new Error("Telegram claim failed"); }
+    const data = await receiveChannel(body.update_id, actor, chat, text, message.date, reply?.message_id,
+      reply?.from?.is_bot === true && !reply.forward_origin && typeof reply.text === "string" ? reply.text : undefined);
     if (data.state === "busy") { return NextResponse.json({ error: "Busy" }, { status: 503 }); }
     if (data.state === "unlinked") {
       await sendTelegram(chat, "CoffeeTide 설정의 Telegram 연결을 먼저 완료해 주세요.");
     } else if (data.state === "claimed") {
-      await processTelegramEvent(data as TelegramEvent);
+      await processTelegramEvent(data as unknown as TelegramEvent);
     }
     return NextResponse.json({ ok: true });
   } catch {

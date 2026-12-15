@@ -2,6 +2,8 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { workEntry, type WorkEntry } from "@/app/hooks/useWorkEditorSession";
+import { draftKey } from "@/lib/work/draftClient";
+import type { DraftReceipt, LocalResult } from "@/lib/work/localDraftClient";
 import type { WorkBindings } from "@/lib/canvas/workCommit";
 import { WorkDraftComposer } from "./WorkDraftComposer";
 import { workList, type WorkRun } from "@/lib/work/client";
@@ -19,6 +21,7 @@ import { UiIcon, type UiIconName } from "../UiIcon";
 import styles from "./WorkCanvasView.module.css";
 
 interface Props extends WorkBindings {
+  pcProvider?: import("@/lib/ai/desktopAi").TerminalAiProvider;
   pushEndpoint?: string | null;
   initialTaskId: string;
   initialRun?: WorkRun;
@@ -78,6 +81,10 @@ function SourceLink({ owner, taskId, boardItemId, onLink }: {
 }
 
 export function WorkCanvasView(props: Props) {
+  return <CanvasSession key={props.ownerScope} {...props} />;
+}
+
+function CanvasSession(props: Props) {
   const { tasks, items, ownerScope, enabled, documents, onSave, onClose } = props;
   const modal = useRef<HTMLDialogElement>(null);
   const [mounted, setMounted] = useState(false);
@@ -95,6 +102,8 @@ export function WorkCanvasView(props: Props) {
     const card = item && readBoard(item)?.cards.find(row => row.id === run.target?.cardId && row.document?.id === run.target?.documentId && !row.archived);
     if (item && card) { return workEntry(ownerScope, item, card); }
   });
+  const [drafts, setDrafts] = useState<Record<string, LocalResult | undefined>>({});
+  const [receipts, setReceipts] = useState<Record<string, DraftReceipt>>({});
   const [linkedRun, setLinkedRun] = useState(props.initialRun);
   const returnTo = useRef<string | null>(null);
   const { onEditorChange } = props;
@@ -117,6 +126,8 @@ export function WorkCanvasView(props: Props) {
     && ((row as WorkspaceItem).sourceRef === taskId || row.id === "work-canvas:" + taskId));
   const parent = parents.length === 1 ? parents[0] : parents.find(row => row.id === selectedParent);
   const board = parent && readBoard(parent);
+  const scope = { owner: ownerScope, taskId, boardItemId: parent?.id ?? "" };
+  const heldKey = draftKey(scope);
   const valid = board && board.taskId === taskId ? board : null;
   const editable = enabled && !!task && !!valid;
   const cardCount = valid?.cards.length ?? 0;
@@ -314,6 +325,11 @@ export function WorkCanvasView(props: Props) {
               onEdit={card => { setTool(undefined); setLinkedRun(undefined); setEntry(workEntry(ownerScope, parent, card)); }} />}
         {mounted && !entry && valid && parent && task && editable && <WorkDraftComposer key={"draft:" + parent.id}
           owner={ownerScope} taskId={taskId} boardItemId={parent.id} version={parent.version}
+          bindings={props} boardItem={parent} pcProvider={props.pcProvider}
+          lastReceipt={receipts[heldKey]} rememberReceipt={receipt => setReceipts(prev => ({ ...prev, [heldKey]: receipt }))}
+          firstDraft={agentId => drafts[draftKey(scope, agentId)]}
+          rememberDraft={first => setDrafts(prev => ({ ...prev, [draftKey(scope, first.input.agent.agentId)]: first }))}
+          held={drafts[heldKey]} hold={held => setDrafts(prev => ({ ...prev, [heldKey]: held }))}
           pushEndpoint={props.pushEndpoint} initialRunId={linkedRun?.boardItemId === parent.id && (linkedRun.operation === "create_document" || linkedRun.operation === "review") ? linkedRun.runId : undefined}
           onBoard={async item => {
             if (item.id !== parent.id || readBoard(item)?.taskId !== taskId || item.version < parent.version ||

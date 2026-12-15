@@ -122,6 +122,33 @@ test('AI execution is bound to the paired origin and token, and resets cancel ac
   assert.equal((await post('ai/config', {}, paired.token)).status, 401);
 });
 
+test('pairing owners expire independently and a late heartbeat cannot revive them', async t => {
+  const calls = [];
+  const owners = [];
+  const cliAi = {
+    chat: async (request, owner) => { owners.push(owner); return { answer: 'sample', requestId: request.requestId }; },
+    cancel: (id, owner) => { calls.push({ id, owner }); return false; },
+    close: () => {},
+  };
+  const { bridge, post } = await fixture(t, { cliAi });
+  const pair = async () => (await (await post('pair', { code: bridge.code })).json()).token;
+  const request = { requestId: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', owner: 'device' };
+  const first = await pair();
+  await post('ai/chat', request, first);
+  await post('ai/cancel', request, first);
+  assert.equal(typeof owners[0], 'symbol');
+  assert.deepEqual(calls.at(-1), { id: request.requestId, owner: owners[0] });
+  const second = await pair();
+  assert.deepEqual(calls.at(-1), { id: undefined, owner: owners[0] });
+  await post('ai/chat', request, second);
+  assert.notEqual(owners[0], owners[1]);
+  const future = Date.now() + 120001;
+  t.mock.method(Date, 'now', () => future);
+  assert.equal((await post('state', {}, second)).status, 401);
+  assert.deepEqual(calls.at(-1), { id: undefined, owner: owners[1] });
+  assert.equal(bridge.connected, false);
+});
+
 test('only configured origins and safe local assets are accepted', () => {
   assert.equal(appOrigin('https://example.com/path'), 'https://example.com');
   for (const url of ['http://example.com', 'file:///secret', 'https://user:pass@example.com']) assert.throws(() => appOrigin(url));

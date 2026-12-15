@@ -2,7 +2,7 @@ import { noMemory, type MemoryChoice } from "./memoryClient";
 import { readBoard } from "@/lib/canvas/workCanvas";
 import type { WorkspaceItem } from "@/lib/data/contracts";
 import {
-  byteLength, panelKey, requestIdentity, workHash, workRequest,
+  byteLength, panelKey, requestIdentity, workHash, workList, workRequest,
   type PanelDraft, type WorkBinding, type WorkExcerpt, type WorkRun,
 } from "./client";
 
@@ -13,8 +13,17 @@ export interface AttachReply {
   reason?: string; board?: WorkspaceItem;
 }
 
-export function draftKey({ owner, taskId, boardItemId }: DraftScope) {
-  return panelKey({ ownerScope: owner, taskId, boardItemId, cardId: "", documentId: "" });
+export function draftKey({ owner, taskId, boardItemId }: DraftScope, agentId?: string) {
+  const key = panelKey({ ownerScope: owner, taskId, boardItemId, cardId: "", documentId: "" });
+  return agentId === undefined ? key : key + ":" + JSON.stringify(["create_document", agentId]);
+}
+
+export async function draftReceipts(scope: DraftScope, agentId: string, signal: AbortSignal) {
+  const { owner, taskId, boardItemId } = scope;
+  const rows = await workList<WorkRun>(owner, "/api/work-runs", {
+    taskId, boardItemId, agentId, operation: "create_document", statusOnly: "1",
+  }, signal);
+  return rows.filter(row => row.agentId === agentId && draftInBoard(row, scope));
 }
 
 export function draftInBoard(run: WorkRun, scope: DraftScope) {

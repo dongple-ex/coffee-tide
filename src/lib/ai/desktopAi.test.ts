@@ -1,7 +1,112 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { askTerminalAi, buildTerminalAiPrompt, readTerminalAiModels, readTerminalAiStatus, registerTerminalAi, terminalAiConfig, terminalAiStatus, terminalAiAccountInfoSupported, TERMINAL_AI_USAGE } from "./desktopAi";
+import { askTerminalAi, buildTerminalAiPrompt, openTerminalWork, readTerminalAiModels, readTerminalAiStatus, registerTerminalAi, terminalAiConfig, terminalAiStatus, terminalAiAccountInfoSupported, terminalWorkState, TERMINAL_AI_USAGE } from "./desktopAi";
 
 afterEach(() => vi.unstubAllGlobals());
+describe("terminal work state", () => {
+  const receipt = { workInputVersion: 1, provider: "codex_cli", requestId: crypto.randomUUID(), executionHash: "a".repeat(64) } as const;
+
+  it("only sends receipt fields to the paired desktop and returns the four supported states", async () => {
+    const token = crypto.randomUUID();
+    const unregister = registerTerminalAi(token, true, 1);
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    try {
+      const input = { ...receipt, ticket: crypto.randomUUID(), prompt: "draft" };
+      for (const state of ["not_started", "running", "completed", "unknown"]) {
+        fetch.mockResolvedValueOnce(Response.json({ ...receipt, state }));
+        await expect(terminalWorkState(input, new AbortController().signal)).resolves.toBe(state);
+      }
+      expect(fetch).toHaveBeenCalledTimes(4);
+      for (const [url, options] of fetch.mock.calls) {
+        expect(url).toBe("http://127.0.0.1:47381/ai/work-state");
+        expect(options).toMatchObject({ method: "POST", redirect: "error", credentials: "omit", headers: { Authorization: `Bearer ${token}` } });
+        expect(JSON.parse(options.body)).toEqual(receipt);
+      }
+    } finally { unregister(); }
+  });
+
+  it("rejects an unpaired or outdated desktop, invalid receipts and pre-aborted requests without sending", async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    const { signal } = new AbortController();
+    await expect(terminalWorkState(receipt, signal)).rejects.toThrow("6자리");
+    const disconnect = registerTerminalAi(crypto.randomUUID(), true);
+    try { await expect(terminalWorkState(receipt, signal)).rejects.toThrow("업데이트"); } finally { disconnect(); }
+    const unregister = registerTerminalAi(crypto.randomUUID(), true, 1);
+    try {
+      await expect(terminalWorkState({ ...receipt, requestId: "invalid" }, signal)).rejects.toThrow();
+      await expect(terminalWorkState({ ...receipt, executionHash: "invalid" }, signal)).rejects.toThrow();
+      await expect(terminalWorkState(receipt, AbortSignal.abort())).rejects.toThrow();
+      expect(fetch).not.toHaveBeenCalled();
+    } finally { unregister(); }
+  });
+
+  it("rejects unexpected replies and pairing changes without retrying", async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    const unregister = registerTerminalAi(crypto.randomUUID(), true, 1);
+    const { signal } = new AbortController();
+    const bad = [{ provider: "claude_cli" }, { requestId: crypto.randomUUID() }, { executionHash: "b".repeat(64) },
+      { workInputVersion: 2 }, { state: "error" }, { answer: "draft" }];
+    try {
+      for (const invalid of bad) {
+        fetch.mockResolvedValueOnce(Response.json({ ...receipt, state: "completed", ...invalid }));
+        await expect(terminalWorkState(receipt, signal)).rejects.toThrow("형식");
+      }
+      fetch.mockResolvedValueOnce(Response.json({ error: "unavailable" }, { status: 409 }));
+      await expect(terminalWorkState(receipt, signal)).rejects.toThrow();
+      fetch.mockResolvedValueOnce(Response.json({ ...receipt, state: "running" }));
+      const pending = terminalWorkState(receipt, signal);
+      unregister();
+      const disconnect = registerTerminalAi(crypto.randomUUID(), true, 1);
+      try { await expect(pending).rejects.toThrow("연결이 변경"); } finally { disconnect(); }
+      expect(fetch).toHaveBeenCalledTimes(bad.length + 2);
+    } finally { unregister(); }
+  });
+
+  it("reads during a pending draft without cancelling, resubmitting or renewing its approval", async () => {
+    const unregister = registerTerminalAi(crypto.randomUUID(), true, 1);
+    const { signal } = new AbortController();
+    let finish!: (response: Response) => void;
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json({}))
+      .mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve; }))
+      .mockResolvedValueOnce(Response.json({ ...receipt, state: "running" }));
+    vi.stubGlobal("fetch", fetch);
+    try {
+      const work = await openTerminalWork(receipt.provider, receipt.requestId, receipt.executionHash);
+      const ticket = crypto.randomUUID();
+      const pending = work.send("draft", ticket, false, signal);
+      await expect(terminalWorkState(receipt, signal)).resolves.toBe("running");
+      finish(Response.json({ ...receipt, answer: "ready" }));
+      await expect(pending).resolves.toMatchObject({ answer: "ready" });
+      await expect(work.send("draft", ticket, false, signal)).rejects.toThrow("이미 사용");
+      expect(fetch.mock.calls.map(([url]) => new URL(url).pathname)).toEqual(["/ai/status", "/ai/chat", "/ai/work-state"]);
+    } finally { unregister(); }
+  });
+
+  it("aborts just the lookup on caller cancellation or after five seconds even if fetch stalls", async () => {
+    vi.useFakeTimers();
+    const unregister = registerTerminalAi(crypto.randomUUID(), true, 1);
+    const fetch = vi.fn<(url: string, options: RequestInit) => Promise<Response>>(() => new Promise<Response>(() => {}));
+    vi.stubGlobal("fetch", fetch);
+    try {
+      const caller = new AbortController();
+      const cancelled = expect(terminalWorkState(receipt, caller.signal)).rejects.toThrow();
+      caller.abort();
+      await cancelled;
+      expect(fetch.mock.calls[0][1].signal?.aborted).toBe(true);
+      const expired = expect(terminalWorkState(receipt, new AbortController().signal)).rejects.toThrow();
+      await vi.advanceTimersByTimeAsync(4999);
+      expect(fetch.mock.calls[1][1].signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await expired;
+      expect(fetch.mock.calls[1][1].signal?.aborted).toBe(true);
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); unregister(); }
+  });
+});
+
 describe("terminal AI connection", () => {
   const catalog = { provider: "claude_cli", source: "claude-agent-sdk", checkedAt: "2026-10-02T00:00:00Z", models: [{ value: "sonnet", label: "Mock Sonnet", description: "Test metadata", reasoningEfforts: ["high"], isDefault: false }] };
   it("loads live model metadata once for overlapping requests and removes unknown fields", async () => {

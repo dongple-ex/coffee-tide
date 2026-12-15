@@ -1,6 +1,9 @@
+import type { DeviceRunRef, RegisteredPc } from "../work/devicePlan";
 import { buildCopilotSystemInstruction, type CopilotUserConfig } from "./harness";
 
 export type TerminalAiProvider = "claude_cli" | "codex_cli";
+export interface TerminalWorkReceipt { workInputVersion: 1; provider: TerminalAiProvider; requestId: string; executionHash: string }
+type TerminalWorkState = "not_started" | "running" | "completed" | "unknown";
 export interface TerminalAiSettings { executablePath: string; workingDirectory: string; model: string; defaultDirectory?: string }
 export interface TerminalAiModel { value: string; label: string; description: string; reasoningEfforts: string[]; defaultReasoningEffort?: string; isDefault: boolean }
 export interface TerminalAiModelCatalog { provider: TerminalAiProvider; models: TerminalAiModel[]; source: "claude-agent-sdk" | "codex-app-server"; checkedAt: string }
@@ -21,7 +24,7 @@ export const TERMINAL_AI_USAGE = {
   codex_cli: { label: "Codex 사용량 안내", url: "https://learn.chatgpt.com/docs/developer-commands#view-account-usage-with-usage", description: "Codex 터미널에서 /status로 한도를, /usage로 활동을 확인하세요. CLI 버전에 따라 메뉴가 다를 수 있습니다." },
 };
 const BRIDGE_URL = "http://127.0.0.1:47381";
-interface TerminalConnection { token: string; supported: boolean; accountInfoSupported?: boolean; modelsSupported?: boolean; modelRequests?: Partial<Record<TerminalAiProvider, Promise<TerminalAiModelCatalog | null>>> }
+interface TerminalConnection { token: string; supported: boolean; workInputVersion?: 1; workRevision: number; accountInfoSupported?: boolean; modelsSupported?: boolean; modelRequests?: Partial<Record<TerminalAiProvider, Promise<TerminalAiModelCatalog | null>>> }
 let connection: TerminalConnection | null = null;
 let connectionVersion = 0;
 export const terminalAiConnectionVersion = () => connectionVersion;
@@ -35,9 +38,9 @@ export function terminalAiConnected() { return Boolean(connection?.supported); }
 export function terminalAiDisconnected() { return false; }
 export function terminalAiAccountInfoSupported() { return connection?.accountInfoSupported !== false; }
 export function terminalAiAccountInfoUnknown() { return true; }
-export function registerTerminalAi(token: string, supported: boolean) {
+export function registerTerminalAi(token: string, supported: boolean, workInputVersion?: 1) {
   cancelTerminalAi();
-  const registered = { token, supported };
+  const registered = { token, supported, workInputVersion, workRevision: 0 };
   statuses.clear();
   connection = registered; connectionVersion++; publish();
   return () => {
@@ -54,7 +57,7 @@ class TerminalAiBridgeError extends Error {
 async function post<T>(connected: TerminalConnection, route: string, body: unknown, signal: AbortSignal): Promise<T> {
   let response: Response;
   try {
-    response = await fetch(`${BRIDGE_URL}/ai/${route}`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${connected.token}` }, body: JSON.stringify(body), signal });
+    response = await fetch(`${BRIDGE_URL}/ai/${route}`, { method: "POST", redirect: "error", credentials: "omit", headers: { "Content-Type": "application/json", Authorization: `Bearer ${connected.token}` }, body: JSON.stringify(body), signal });
   } catch (error) {
     if (signal.aborted) throw new Error("터미널 AI 요청이 취소되었거나 응답 시간이 초과되었습니다.");
     throw new Error("데스크톱 AI에 연결할 수 없습니다. 보조 앱을 실행하고 다시 연결해 주세요.", { cause: error });
@@ -71,6 +74,7 @@ function requireConnection() {
 }
 export async function terminalAiConfig(provider: TerminalAiProvider, settings?: TerminalAiSettings) {
   const connected = requireConnection();
+  if (settings) { connected.workRevision++; }
   const result = await post<{ config: TerminalAiSettings; status?: TerminalAiStatus }>(connected, "config", { provider, settings }, AbortSignal.timeout(5000));
   if (connected !== connection) throw new Error("데스크톱 연결이 변경되었습니다.");
   if (result.status) { connected.accountInfoSupported = true; storeStatus(provider, result.status); }
@@ -149,26 +153,172 @@ export function buildTerminalAiPrompt(question: string, config: CopilotUserConfi
 }
 
 export async function askTerminalAi(provider: TerminalAiProvider, prompt: string): Promise<TerminalAiReply> {
+  return sendTerminalChat(requireConnection(), { provider, requestId: crypto.randomUUID(), prompt });
+}
+
+export async function terminalWorkState(receipt: TerminalWorkReceipt, signal: AbortSignal): Promise<TerminalWorkState> {
   const connected = requireConnection();
-  if (currentRequest) throw new Error("터미널 AI가 답변 중입니다. 완료하거나 취소한 뒤 다시 보내 주세요.");
-  const request = { id: crypto.randomUUID(), connection: connected, abort: new AbortController() };
-  currentRequest = request;
-  const timer = setTimeout(() => cancelTerminalAi(), 130000);
+  if (connected.workInputVersion !== 1) { throw new Error("업무 작성을 지원하는 데스크톱 앱으로 업데이트하고 다시 연결해 주세요."); }
+  signal.throwIfAborted();
+  const { workInputVersion, provider, requestId, executionHash } = receipt;
+  if (workInputVersion !== 1 || (provider !== "codex_cli" && provider !== "claude_cli") ||
+      typeof requestId !== "string" || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(requestId) ||
+      typeof executionHash !== "string" || !/^[a-f0-9]{64}$/.test(executionHash)) {
+    throw new Error("업무 작성 요청 정보 형식이 올바르지 않습니다.");
+  }
+  const metadata = { workInputVersion, provider, requestId, executionHash };
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  signal.addEventListener("abort", cancel, { once: true });
+  const timer = setTimeout(cancel, 5000);
   try {
-    const reply = await post<TerminalAiReply>(connected, "chat", { provider, requestId: request.id, prompt }, request.abort.signal);
-    if (request.abort.signal.aborted || connection !== connected) throw new Error("연결이 변경되어 터미널 AI 요청을 취소했습니다.");
-    if (typeof reply.answer !== "string" || !reply.answer.trim() || reply.provider !== provider || reply.requestId !== request.id) throw new Error("터미널 AI 답변 형식이 올바르지 않습니다.");
-    if (reply.status) { connected.accountInfoSupported = true; storeStatus(provider, reply.status); }
-    else storeStatus(provider, { provider, account: { loggedIn: null }, checkedAt: null, verifiedAt: new Date().toISOString(), usage: TERMINAL_AI_USAGE[provider] });
-    return reply;
+    const interrupted = new Promise<never>((_, reject) => {
+      controller.signal.addEventListener("abort", () => reject(new Error("업무 상태 조회가 취소되었거나 응답 시간이 초과되었습니다.")), { once: true });
+    });
+    const reply = await Promise.race([
+      post<TerminalWorkReceipt & { state: TerminalWorkState }>(connected, "work-state", metadata, controller.signal),
+      interrupted,
+    ]);
+    controller.signal.throwIfAborted();
+    if (connection !== connected) { throw new Error("데스크톱 연결이 변경되었습니다."); }
+    if (reply?.workInputVersion !== workInputVersion || reply.provider !== provider || reply.requestId !== requestId ||
+        reply.executionHash !== executionHash || Object.keys(reply).length !== 5 ||
+        !["not_started", "running", "completed", "unknown"].includes(reply.state)) {
+      throw new Error("업무 작성 상태 응답 형식이 올바르지 않습니다.");
+    }
+    return reply.state;
   } finally {
     clearTimeout(timer);
-    if (currentRequest === request) currentRequest = null;
+    signal.removeEventListener("abort", cancel);
+  }
+}
+
+type ChannelCommand = { action: "pause" | "status" } |
+  ({ action: "enable"; alias: string; revision: number; monthlyLimit: number; local: boolean } & RegisteredPc) |
+  { action: "share"; revision: number; runId: string; shareId: string };
+
+export async function terminalWorkChannel<T>(input: ChannelCommand, signal: AbortSignal) {
+  signal.throwIfAborted();
+  const connected = requireConnection();
+  if (connected.workInputVersion !== 1) { throw new Error("Telegram 수신을 지원하는 데스크톱 앱을 연결해 주세요."); }
+  const timeout = input.action === "status" || input.action === "pause" ? 5000 : 300_000;
+  const reply = await post<T>(connected, "work-channel", input, AbortSignal.any([signal, AbortSignal.timeout(timeout)]));
+  if (connection !== connected || signal.aborted) { throw new Error("데스크톱 연결이 바뀌었습니다. 수신 상태를 다시 확인해 주세요."); }
+  return reply;
+}
+
+export async function terminalWorkDevice<T>(input: { action: "identity" } |
+  ({ action: "confirm"; owner: string; code: string; challenge: string } & RegisteredPc), signal: AbortSignal) {
+  const connected = requireConnection();
+  if (!connected.workInputVersion) { throw new Error("PC 등록을 지원하는 보조 앱을 연결해 주세요."); }
+  const reply = await post<T>(connected, "work-device", input, AbortSignal.any([signal, AbortSignal.timeout(300_000)]));
+  if (connection !== connected || signal.aborted) { throw new Error("연결이 바뀌어 PC 등록을 중단했습니다."); }
+  return reply;
+}
+
+export async function openTerminalWork(provider: TerminalAiProvider, requestId: string, executionHash: string, device?: RegisteredPc) {
+  const connected = requireConnection();
+  if (connected.workInputVersion !== 1) { throw new Error("업무 작성을 지원하는 데스크톱 앱으로 업데이트하고 다시 연결해 주세요."); }
+  if (currentRequest) { throw new Error("터미널 AI가 답변 중입니다. 완료하거나 취소한 뒤 다시 확인해 주세요."); }
+  const revision = ++connected.workRevision;
+  const started = Date.now();
+  let submitted = false;
+  const current = () => {
+    const age = Date.now() - started;
+    return connected === connection && connected.workRevision === revision && (submitted || (age >= 0 && age < 120000));
+  };
+  const verify = () => {
+    if (!current()) { throw new Error("데스크톱 연결이나 설정이 변경되었습니다. 다시 확인해 주세요."); }
+  };
+  const metadata = { provider, requestId, executionHash, workInputVersion: 1 as const };
+  const data = await post<unknown>(connected, "status", device ? { ...metadata, device } : metadata, AbortSignal.timeout(20000));
+  verify();
+  return {
+    data, current,
+    async confirmReload(ticket: string, signal: AbortSignal) {
+      verify();
+      signal.throwIfAborted();
+      const status = data as { canConfirmClaudeMax?: unknown; billingCheck?: unknown; remaining?: unknown } | null;
+      const claudeMax = provider === "claude_cli" && status?.canConfirmClaudeMax === true &&
+        status.billingCheck === "claude_reload_unverified" && status.remaining === "available";
+      if (submitted || currentRequest || (provider !== "codex_cli" && !claudeMax)) { throw new Error("PC 확인을 다시 시작해 주세요."); }
+      const request = { id: requestId, connection: connected, abort: new AbortController() };
+      currentRequest = request;
+      const cancel = () => { if (currentRequest === request) { cancelTerminalAi(); } };
+      signal.addEventListener("abort", cancel, { once: true });
+      const timer = setTimeout(cancel, Math.max(0, 120000 - (Date.now() - started)));
+      try {
+        const reply = await post<typeof metadata & { ticket: string; confirmedOnPc: boolean }>(
+          connected, "work-confirm", { ...metadata, ticket }, request.abort.signal);
+        verify();
+        if (request.abort.signal.aborted || reply?.confirmedOnPc !== true || reply.workInputVersion !== 1 ||
+            reply.requestId !== requestId || reply.provider !== provider || reply.executionHash !== executionHash ||
+            typeof reply.ticket !== "string" || !/^[a-f0-9]{64}$/.test(reply.ticket) || reply.ticket === ticket) {
+          throw new Error("PC 직접 확인이 완료되지 않았습니다. 처음부터 다시 확인해 주세요.");
+        }
+        return reply.ticket;
+      } finally {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", cancel);
+        if (currentRequest === request) { currentRequest = null; }
+      }
+    },
+    async discard() {
+      if (connection === connected) {
+        await post(connected, "cancel", { requestId }, AbortSignal.timeout(3000));
+      }
+    },
+    async send(prompt: string, ticket: string, confirmUnknownRemaining: boolean, signal: AbortSignal, deviceRun?: DeviceRunRef) {
+      verify();
+      if (submitted) { throw new Error("이미 사용한 업무 요청입니다. 다시 확인해 주세요."); }
+      submitted = true;
+      if (device?.deviceId !== deviceRun?.deviceId || device?.generation !== deviceRun?.generation) {
+        throw new Error("승인한 PC와 실행 대상이 달라졌습니다.");
+      }
+      const reply = await sendTerminalChat(connected, { ...metadata, prompt, ticket, confirmUnknownRemaining, deviceRun }, signal);
+      verify();
+      return reply;
+    },
+  };
+}
+
+type ChatInput = { provider: TerminalAiProvider; requestId: string; prompt: string } & (
+  { workInputVersion?: never } |
+  { workInputVersion: 1; ticket: string; executionHash: string; confirmUnknownRemaining: boolean; deviceRun?: DeviceRunRef }
+);
+
+async function sendTerminalChat(connected: TerminalConnection, input: ChatInput, signal?: AbortSignal) {
+  if (signal?.aborted) { throw new Error("업무 작성 요청을 취소했습니다."); }
+  if (currentRequest) { throw new Error("터미널 AI가 답변 중입니다. 완료하거나 취소한 뒤 다시 보내 주세요."); }
+  const { provider, requestId } = input;
+  const request = { id: requestId, connection: connected, abort: new AbortController() };
+  currentRequest = request;
+  const cancel = () => { if (currentRequest === request) { cancelTerminalAi(); } };
+  signal?.addEventListener("abort", cancel, { once: true });
+  const timer = setTimeout(cancel, 130000);
+  try {
+    const reply = await post<Omit<TerminalAiReply, "status"> & { configuredModel?: string; runId?: string; status?: TerminalAiStatus | "succeeded" }>(connected, "chat", input, request.abort.signal);
+    if (request.abort.signal.aborted || connection !== connected) throw new Error("연결이 변경되어 터미널 AI 요청을 취소했습니다.");
+    if (typeof reply.answer !== "string" || !reply.answer.trim() || reply.provider !== provider || reply.requestId !== request.id) throw new Error("터미널 AI 답변 형식이 올바르지 않습니다.");
+    if (input.workInputVersion === 1) {
+      if (input.deviceRun && (reply.runId !== input.deviceRun.runId || reply.status !== "succeeded")) {
+        throw new Error("작업함에서 등록 PC의 저장 상태를 확인해 주세요.");
+      }
+      return { ...reply, status: undefined };
+    }
+    if (typeof reply.status === "string") { throw new Error("일반 대화의 응답 형식을 확인해 주세요."); }
+    if (reply.status) { connected.accountInfoSupported = true; storeStatus(provider, reply.status); }
+    else storeStatus(provider, { provider, account: { loggedIn: null }, checkedAt: null, verifiedAt: new Date().toISOString(), usage: TERMINAL_AI_USAGE[provider] });
+    return { ...reply, status: reply.status };
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", cancel);
+    if (currentRequest === request) { currentRequest = null; }
   }
 }
 
 export function cancelTerminalAi() {
-  if (!currentRequest) return;
+  if (!currentRequest || currentRequest.abort.signal.aborted) { return; }
   const request = currentRequest;
   request.abort.abort();
   void post(request.connection, "cancel", { requestId: request.id }, AbortSignal.timeout(3000)).catch(() => {});

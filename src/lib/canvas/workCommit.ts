@@ -13,7 +13,7 @@ export interface WorkBindings {
   tasks: UnifiedData[];
   enabled: boolean;
   onSave: (previous: WorkspaceItem | undefined, next: WorkspaceItem) => void;
-  syncBoard?: (previous: WorkspaceItem, next: WorkspaceItem, queued: () => void) => Promise<BoardSyncResult>;
+  syncBoard?: (previous: WorkspaceItem, next: WorkspaceItem, queued: () => void, confirmedWrite?: () => Promise<WorkspaceItem>) => Promise<BoardSyncResult>;
   acceptServerBoard?: (item: WorkspaceItem, resolve?: boolean) => Promise<boolean>;
   onConfirmed?: (sent: WorkspaceItem, serverItem: WorkspaceItem) => void;
   onCacheChange?: (base: CanvasDocument, document: CanvasDocument) => void;
@@ -34,7 +34,7 @@ export function editingItems(context: WorkBindings, target: WorkTarget): Unified
   return context.items.some(row => row.id === task.id) ? context.items : [task, ...context.items];
 }
 
-export async function readServerBoard(target: WorkTarget, signal?: AbortSignal): Promise<BoardSnapshot | null> {
+export async function readServerBoard(target: WorkTarget, signal?: AbortSignal, denied?: (status: number) => never): Promise<BoardSnapshot | null> {
   if (target.ownerScope === "guest" || !navigator.onLine) { return null; }
   const { taskId, boardItemId, cardId, documentId } = target;
   let response: Response;
@@ -48,6 +48,7 @@ export async function readServerBoard(target: WorkTarget, signal?: AbortSignal):
     if (signal?.aborted) { throw error; }
     return null;
   }
+  if (denied && [401, 403, 404, 410].includes(response.status)) { denied(response.status); }
   if (response.status === 410) { throw new WorkComparison("업무 또는 보드가 삭제되어 기기 초안만 보존합니다."); }
   if (response.status === 401) { throw new Error("로그인한 계정을 다시 확인해 주세요."); }
   if (response.status === 403 || response.status === 400) { throw new Error("문서를 열 수 있는 권한과 업무 정보를 확인해 주세요."); }

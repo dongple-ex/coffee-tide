@@ -1,0 +1,25 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "CoffeeTide Barista",
+  "version": "0.1.3",
+  "identifier": "kr.dongple.coffeetide.barista",
+  "build": {
+    "beforeDevCommand": "node prepare-tauri.cjs",
+    "beforeBuildCommand": "node prepare-tauri.cjs",
+    "frontendDist": "../dist/tauri-ui"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; form-action 'none'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "icon": ["../dist/barista.ico"],
+    "resources": {
+      "../dist/tauri-runtime/": "runtime/"
+    }
+  }
+}

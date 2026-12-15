@@ -22,7 +22,7 @@ function target(value: unknown): Selection {
   };
 }
 
-function selected(value: unknown) {
+export function selected(value: unknown) {
   ensure(Array.isArray(value));
   ensure(value.length <= 8, 413, "INPUT_TOO_LARGE", "참고 원본을 8개 이하로 줄여 주세요.");
   const refs = value.map(raw => {
@@ -31,6 +31,20 @@ function selected(value: unknown) {
   });
   ensure(new Set(refs.map(row => row.id)).size === refs.length, 422, "DUPLICATE_SOURCE", "같은 자료는 한 번만 선택해 주세요.");
   return refs.sort(byId);
+}
+
+export function verifiedExcerpts(tx: WorkStore, selectedRefs: ReturnType<typeof selected>,
+  scope: Pick<RunScope, "taskId" | "agentId" | "boardItemId" | "expectedVersions">, agentRevision: number): Excerpt[] {
+  return selectedRefs.map(row => {
+    const token = verify(tx.owner, "excerpt", row.excerptId);
+    const ref = reference(token.ref);
+    ensure(token.taskId === scope.taskId && token.agentId === scope.agentId && token.boardItemId === scope.boardItemId &&
+      token.policy === POLICY_VERSION && token.agentRevision === agentRevision &&
+      token.bindingRevision === scope.expectedVersions.binding && ref.id === row.id && ref.revision === row.revision,
+      403, "INVALID_EXCERPT", "해당 담당과 자료로 다시 미리보기 해 주세요.");
+    tx.before(integer(token.expires));
+    return { ...ref, hash: hashValue(token.hash), tokenHash: sha(row.excerptId) };
+  });
 }
 
 const commonKeys = ["requestId", "operation", "taskId", "boardItemId", "agentId", "threadId", "expectedVersions", "target", "selectedRefs",
@@ -102,16 +116,7 @@ export async function grant(tx: WorkStore, body: Data) {
     return grantReply(old);
   }
   const { agent } = await assignment(tx, scope.taskId, scope.boardItemId, scope.agentId);
-  const excerpts: Excerpt[] = selectedRefs.map(row => {
-    const token = verify(tx.owner, "excerpt", row.excerptId);
-    const ref = reference(token.ref);
-    ensure(token.taskId === scope.taskId && token.agentId === scope.agentId && token.boardItemId === scope.boardItemId &&
-      token.policy === POLICY_VERSION && token.agentRevision === agent.revision &&
-      token.bindingRevision === scope.expectedVersions.binding && ref.id === row.id && ref.revision === row.revision,
-      403, "INVALID_EXCERPT", "해당 담당과 자료로 다시 미리보기 해 주세요.");
-    tx.before(integer(token.expires));
-    return { ...ref, hash: hashValue(token.hash), tokenHash: sha(row.excerptId) };
-  });
+  const excerpts = verifiedExcerpts(tx, selectedRefs, scope, agent.revision);
   const approved: RunScope = scope.operation === "revise_document"
     ? { ...scope, agentRevision: agent.revision, origin: found(origin), excerpts }
     : { ...scope, agentRevision: agent.revision, excerpts };

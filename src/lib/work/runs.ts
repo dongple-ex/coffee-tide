@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { currentSelection, recoverableDenial, taskBoard } from "./access";
 import { approvedRequest, scopeInput } from "./context";
 import { documentKeys } from "./attach";
+import { previousDraft } from "./localDraftServer";
 import { consume, runInput } from "./grants";
 import { DAY, ensure, exact, fingerprint, found, id, integer, pageQuery, requireEnabled, revisionMatches, type Data } from "./protocol";
 import type { Output, Run, Stored } from "./records";
@@ -11,14 +12,55 @@ import { workDestination } from "./notify";
 import { parseReviewResult } from "./reviewResult";
 import { purgeMemories } from "./memories";
 
+export function serverRun(run: Run) {
+  return (run.execution_target === undefined || run.execution_target === "server") &&
+    (run.scope.executionTarget === undefined || run.scope.executionTarget === "server");
+}
+
+export async function runStatus(tx: WorkStore, runId: string) {
+  const run = found(await tx.one("work_agent_runs", { run_id: runId }));
+  await taskBoard(tx, run.task_id, run.board_item_id);
+  return { ...brief(run), executionTarget: serverRun(run) ? "server" : "device", cancelRequestedAt: run.cancel_requested_at ?? null };
+}
+
+function elapsedDeviceState(run: Run) {
+  if (run.execution_target !== "device" || run.scope.executionTarget !== "device" || run.scope.channel !== "web" ||
+      run.scope.resultMode !== "document" || !run.scope.deadlineAt) { return; }
+  const now = Date.now();
+  if (run.status === "queued" && Date.parse(run.scope.deadlineAt) <= now) { return "cancelled"; }
+  if (run.status === "claimed" && (Date.parse(run.scope.deadlineAt) <= now ||
+      (run.lease_until && Date.parse(run.lease_until) <= now))) { return "cancelled"; }
+  if (run.status === "running" && run.lease_until && Date.parse(run.lease_until) <= now) {
+    return run.cancel_requested_at ? "discarded" : "unknown";
+  }
+}
+
+export function expireDevice(tx: WorkStore, run: Run) {
+  const state = elapsedDeviceState(run);
+  if (!state) { return false; }
+  tx.put("work_agent_runs", terminal(run, state, state === "unknown" ? "OUTCOME_UNKNOWN" :
+    run.cancel_requested_at ? "USER_CANCELLED" : "EXPIRED"));
+  return true;
+}
+
 function brief(run: Run) {
-  return { runId: run.run_id, requestId: run.request_id, status: run.status, revision: run.revision };
+  return { runId: run.run_id, requestId: run.request_id, status: elapsedDeviceState(run) ?? run.status, revision: run.revision,
+    ...(serverRun(run) ? {} : { executionTarget: "device" as const }) };
 }
 
 function accepted(run: Run) {
   return { ...brief(run), ...(run.scope.operation === "review" ? {
     parentRunId: run.scope.parentRunId, parentOutputRevision: run.scope.parentOutputRevision,
   } : {}) };
+}
+
+export async function checkQueue(tx: WorkStore, queued: number) {
+  if (queued >= 5) {
+    for (const row of await tx.rows("work_agent_runs", { status: "queued" }, 5)) {
+      if (expireDevice(tx, row)) { queued--; }
+    }
+  }
+  ensure(queued < 5, 429, "QUEUE_FULL", "작업함에 대기 중인 요청이 5건입니다.");
 }
 
 export async function enqueue(tx: WorkStore, input: Data, queued: number) {
@@ -32,7 +74,7 @@ export async function enqueue(tx: WorkStore, input: Data, queued: number) {
     await scopeInput(tx, prior.scope, "read");
     return accepted(prior);
   }
-  ensure(queued < 5, 429, "QUEUE_FULL", "대기 중인 요청이 5건입니다. 요청문을 보존했습니다.");
+  await checkQueue(tx, queued);
   const scope = await consume(tx, request);
   await approvedRequest(tx, scope, request.prompt);
   const notification = await workDestination(tx.owner, request.requestId, pushEndpoint);
@@ -70,6 +112,9 @@ async function visibleState(tx: WorkStore, run: Stored<Run>, output: Output) {
   if (output.state === "revoked") { return "revoked"; }
   try {
     const { ctx, changed } = await scopeInput(tx, run.scope, "read");
+    if (output.state !== "attached" && run.scope.executionTarget === "device" && run.scope.draftRef) {
+      await previousDraft(tx, ctx, run.scope, run.scope.draftRef);
+    }
     if (output.kind === "document" && changed && output.state !== "attached") { return "needs_review"; }
     if (output.state === "pending" && run.scope.target) { await currentSelection(tx, ctx, run.scope.target); }
     return output.state;
@@ -90,6 +135,8 @@ export async function describeRun(tx: WorkStore, run: Stored<Run>, detail: boole
     ? await tx.one("work_request_receipts", { operation: "attach", request_id: run.run_id }) : undefined;
   const delivery = run.delivery && hidden
     ? { ...run.delivery, references: [], decisions: undefined, summary: undefined, parent: undefined } : run.delivery;
+  const deviceEvent = detail && run.scope.executionTarget === "device" && run.status === "succeeded"
+    ? await tx.one("work_request_receipts", { operation: "device_attempt", request_id: run.run_id }) : undefined;
   const review = output?.kind === "review" && !hidden && detail ? found(parseReviewResult(found(output.body))) : null;
   const parent = review && run.scope.operation === "review" ? await tx.one("work_agent_runs", { run_id: run.scope.parentRunId }) : null;
   const reviewBody = review?.findings.map(row => row.text).join("\n") || "검토에 필요한 근거가 부족합니다.";
@@ -98,6 +145,10 @@ export async function describeRun(tx: WorkStore, run: Stored<Run>, detail: boole
     operation: run.operation, createdAt: run.created_at, startedAt: run.started_at, finishedAt: run.finished_at,
     cancelRequestedAt: run.cancel_requested_at, reason: run.reason ?? undefined, target: run.scope.target,
     ...(run.scope.operation === "review" && !hidden ? { parentRunId: run.scope.parentRunId, parentOutputRevision: run.scope.parentOutputRevision } : {}),
+    ...(run.scope.executionTarget === "device" && run.scope.resultMode === "document" ? {
+      pc: { provider: run.scope.executor, configuredModel: run.scope.model, bytes: run.scope.bytes,
+        responseModel: deviceEvent?.receipt.responseModel, requestHash: run.scope.preparedHash?.slice(0, 10) },
+    } : {}),
     delivery, fallback: false, receipt: receipt?.receipt,
     board: detail && includeBoard && attachment ? item : undefined,
     output: output ? {

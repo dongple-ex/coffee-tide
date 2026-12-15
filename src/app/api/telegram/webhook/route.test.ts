@@ -1,13 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({ secret: vi.fn(), rpc: vi.fn(), send: vi.fn(), process: vi.fn() }));
-vi.mock("@/lib/telegram/config", () => ({ validWebhookSecret: mocks.secret }));
+vi.mock("server-only", () => ({}));
+vi.mock("@/lib/telegram/config", () => ({ validWebhookSecret: mocks.secret, telegramConfig: () => null }));
 vi.mock("@/lib/telegram/store", () => ({ telegramDb: () => ({ rpc: mocks.rpc }), tokenHash: (s: string) => `hashed-${s}` }));
 vi.mock("@/lib/telegram/sender", () => ({ sendTelegram: mocks.send }));
 vi.mock("@/lib/telegram/worker", () => ({ processTelegramEvent: mocks.process }));
 import { POST } from "./route";
 
-const update = { update_id: 12, message: { from: { id: 45, first_name: "Tester" }, chat: { id: 45, type: "private" }, text: "안녕" } };
+const update = { update_id: 12, message: { date: Math.floor(Date.now() / 1000), from: { id: 45, first_name: "Tester" }, chat: { id: 45, type: "private" }, text: "안녕" } };
 const request = (body: unknown = update) => new Request("https://example.com/api/telegram/webhook", {
   method: "POST", headers: { "x-telegram-bot-api-secret-token": "secret" }, body: JSON.stringify(body),
 });
@@ -27,6 +28,23 @@ describe("Telegram webhook", () => {
       expect((await POST(request(body))).status).toBe(200);
     }
     expect(mocks.rpc).not.toHaveBeenCalled();
+  });
+  it("rejects stale, forwarded and cross-chat commands before routing", async () => {
+    for (const patch of [{ date: 0 }, { date: undefined }, { forward_origin: { type: "user" } },
+      { sender_chat: { id: 45 } }, { via_bot: { id: 45 } }, { reply_to_message: { chat: { id: 70 }, message_id: 1 } }]) {
+      expect((await POST(request({ ...update, message: { ...update.message, text: "/pc 납품 남은 일", ...patch } }))).status).toBe(200);
+    }
+    expect(mocks.rpc).not.toHaveBeenCalled();
+    expect(mocks.process).not.toHaveBeenCalled();
+  });
+  it("routes PC commands only once without waking the general AI worker", async () => {
+    mocks.rpc.mockResolvedValue({ data: { state: "queued" }, error: null });
+    expect((await POST(request({ ...update, message: { ...update.message, text: "/pc 납품 남은 일" } }))).status).toBe(200);
+    expect(mocks.rpc).toHaveBeenCalledExactlyOnceWith("work_channel", { p_op: "receive", p_data: expect.objectContaining({
+      update: update.update_id, kind: "open", plain: false, alias: "납품",
+    }) });
+    expect(mocks.process).not.toHaveBeenCalled();
+    expect(mocks.send).not.toHaveBeenCalled();
   });
   it("stages a hashed link token without automatically confirming the owner", async () => {
     mocks.rpc.mockResolvedValue({ data: true, error: null });

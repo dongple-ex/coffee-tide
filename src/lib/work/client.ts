@@ -1,3 +1,4 @@
+import type { TerminalWorkReceipt } from "@/lib/ai/desktopAi";
 import type { WorkTarget } from "@/lib/canvas/workEditor";
 import type { WorkRange } from "@/lib/canvas/workEditorText";
 import { generateId } from "@/lib/ids";
@@ -59,6 +60,7 @@ export interface WorkBinding {
   bindingRevision: number;
   policyVersion: number;
   available: boolean;
+  pcAvailable?: boolean;
   reason?: string;
   sourceIds: string[];
   executor: "kanana";
@@ -73,6 +75,8 @@ export interface WorkReceipt {
   decisionId: string; boardVersion: number; state: "accepted" | "dismissed"; decidedAt: string; outputRevision: number;
 }
 export interface WorkRun {
+  executionTarget?: "server" | "device";
+  pc?: { provider: TerminalWorkReceipt["provider"]; configuredModel: string; bytes: number; responseModel?: string; requestHash?: string };
   runId: string;
   requestId: string;
   taskId: string;
@@ -118,6 +122,7 @@ export async function workHash(value: string) {
 }
 
 export interface PanelDraft {
+  pcPending?: TerminalWorkReceipt;
   prompt: string;
   pending?: { requestId: string; threadId: string; signature: string; promptHash: string };
   decision?: { runId: string; revision: number; action: "accept" | "dismiss"; decisionId: string };
@@ -132,13 +137,13 @@ export function panelKey({ ownerScope, taskId, boardItemId, cardId, documentId }
 export function readPanelDraft(key: string): PanelDraft {
   const raw = sessionStorage.getItem(key);
   if (!raw) { return { prompt: "" }; }
-  const { prompt, pending, decision } = JSON.parse(raw);
+  const { prompt, pending, decision, pcPending } = JSON.parse(raw);
   if (typeof prompt !== "string") { throw new Error("저장된 요청문을 확인할 수 없습니다."); }
-  return { prompt, pending, decision };
+  return { prompt, pending, decision, pcPending };
 }
 
 export function savePanelDraft(key: string, draft: PanelDraft) {
-  if (!draft.prompt && !draft.pending && !draft.decision) { sessionStorage.removeItem(key); }
+  if (!draft.prompt && !draft.pending && !draft.pcPending && !draft.decision) { sessionStorage.removeItem(key); }
   else { sessionStorage.setItem(key, JSON.stringify(draft)); }
 }
 

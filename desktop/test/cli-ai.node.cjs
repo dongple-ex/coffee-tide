@@ -31,6 +31,45 @@ function fixture(t, behavior, options = {}) {
 }
 const id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 
+test('a web pairing cannot cancel a device attempt even when the request IDs match', async t => {
+  const { ai } = fixture(t, () => {});
+  const device = Symbol('device');
+  const web = Symbol('web');
+  const result = ai.chat({ provider: 'claude_cli', requestId: id, prompt: 'sample' }, device);
+  const stopped = assert.rejects(result, /취소/);
+  assert.equal(ai.cancel(id, web), false);
+  assert.equal(ai.cancel(undefined, web), false);
+  assert.equal(ai.cancel(id, device), true);
+  await stopped;
+});
+
+test('the bridge only cancels its own pairing while app shutdown also stops a device operation', async t => {
+  const { createBridge } = require('../bridge.cjs');
+  const { ai } = fixture(t, () => {}, { timeoutMs: 10000 });
+  const origin = 'http://localhost:3000';
+  const bridge = createBridge({ origin, port: 0, cliAi: ai });
+  const port = await bridge.listen();
+  t.after(() => bridge.close());
+  const post = async (route, data, token) => {
+    const response = await fetch(`http://127.0.0.1:${port}/${route}`, {
+      method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      body: JSON.stringify(data),
+    });
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const input = { provider: 'claude_cli', requestId: id, prompt: 'sample' };
+  const accepted = ai.chat(input, Symbol('device'));
+  const stopped = assert.rejects(accepted, /취소/);
+  const first = await post('pair', { code: bridge.code });
+  assert.deepEqual(await post('ai/cancel', input, first.token), { cancelled: false });
+  const second = await post('pair', { code: bridge.code });
+  await post('disconnect', {}, second.token);
+  await assert.rejects(ai.chat(input), /답변 중/);
+  assert.equal(ai.close(), true);
+  await stopped;
+});
+
 test('prompt is sent only through stdin without a shell, with bounded tools and no persistent session', async (t) => {
   const question = '한국어 질문; $(Get-Content secret) & "quoted"';
   const { ai, calls } = fixture(t, (child, input) => {

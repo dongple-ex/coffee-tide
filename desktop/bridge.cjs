@@ -1,4 +1,5 @@
 const http = require('node:http');
+const { hasWorkFields } = require('./work-cli.cjs');
 const { randomBytes, randomInt, timingSafeEqual } = require('node:crypto');
 
 function appOrigin(value = 'http://localhost:3000') {
@@ -32,10 +33,19 @@ function equalSecret(a, b) {
   return left.length === right.length && timingSafeEqual(left, right);
 }
 
-function createBridge({ origin, port = 47381, onState = () => {}, onPair = () => {}, onDisconnect = () => {}, onWindow = async () => false, windowControl = false, cliAi = null, chatTimeoutMs = 180000 }) {
+function createBridge({ origin, port = 47381, onState = () => {}, onPair = () => {}, onDisconnect = () => {}, onWindow = async () => false, windowControl = false, cliAi = null, workChannel = null, chatTimeoutMs = 180000 }) {
   origin = appOrigin(origin);
   let code = String(randomInt(100000, 1000000));
   let token = '';
+  let pairing = Symbol('web');
+  let registering;
+  let configuring;
+  const rotatePairing = () => {
+    registering?.abort();
+    configuring?.abort();
+    cliAi?.cancel(undefined, pairing);
+    pairing = Symbol('web');
+  };
   let pairedOrigin = '';
   let lastSeen = 0;
   let failures = [];
@@ -53,7 +63,7 @@ function createBridge({ origin, port = 47381, onState = () => {}, onPair = () =>
   const reset = () => {
     finishChat(null, '웹 연결이 해제되었습니다. 다시 연결해 주세요.');
     chatContext = null;
-    cliAi?.cancel();
+    rotatePairing();
     token = '';
     pairedOrigin = '';
     lastSeen = 0;
@@ -83,22 +93,24 @@ function createBridge({ origin, port = 47381, onState = () => {}, onPair = () =>
     if (req.url === '/health' && req.method === 'GET') { reply(200, { app: 'coffeetide-barista', version: 1 }); return; }
     if (req.method !== 'POST') { reply(404, { error: 'not_found' }); return; }
     if (!req.headers['content-type']?.startsWith('application/json')) { reply(415, { error: 'json_required' }); return; }
+    const limit = req.url === '/ai/chat' ? 294912 : req.url === '/chat/result' ? 65536 : 8192;
     const chunks = [];
     let size = 0;
     try {
       for await (const chunk of req) {
         size += chunk.length;
-        if (size > (['/ai/chat', '/chat/result'].includes(req.url) ? 65536 : 8192)) { reply(413, { error: 'too_large' }); return; }
+        if (size > limit) { reply(413, { error: 'too_large' }); return; }
         chunks.push(chunk);
       }
       const data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      if (size > 65536 && data?.workInputVersion !== 1) { reply(413, { error: 'too_large' }); return; }
       if (req.url === '/pair') {
         failures = failures.filter((time) => Date.now() - time < 60000);
         if (failures.length >= 5) { reply(429, { error: '잠시 후 다시 연결해 주세요.' }); return; }
         if (!equalSecret(data.code, code)) {
           failures.push(Date.now()); reply(401, { error: '연결 코드가 일치하지 않습니다.' }); return;
         }
-        cliAi?.cancel();
+        rotatePairing();
         finishChat(null, '웹 연결이 변경되었습니다. 다시 질문해 주세요.');
         chatContext = null;
         action = null; actionMarker = null;
@@ -107,12 +119,12 @@ function createBridge({ origin, port = 47381, onState = () => {}, onPair = () =>
         code = String(randomInt(100000, 1000000));
         lastSeen = Date.now();
         onPair();
-        reply(200, { token, windowControl, terminalAi: Boolean(cliAi), desktopChat: true }); return;
+        reply(200, { token, windowControl, terminalAi: Boolean(cliAi), ...(cliAi?.workStatus ? { workInputVersion: 1 } : {}), desktopChat: true }); return;
       }
       if (!token || !equalSecret(req.headers.authorization, `Bearer ${token}`)) { reply(401, { error: '연결을 다시 설정해 주세요.' }); return; }
       if (pairedOrigin !== reqOrigin) { reply(403, { error: '페어링한 CoffeeTide 탭에서만 요청할 수 있습니다.' }); return; }
+      if (Date.now() - lastSeen > 120000) { reset(); reply(401, { error: 'expired' }); return; }
       if (req.url === '/chat/result') {
-        if (Date.now() - lastSeen > 120000) { reset(); reply(401, { error: 'expired' }); return; }
         if (!pendingChat || data.requestId !== pendingChat.request.requestId) { reply(409, { error: 'stale_chat_request' }); return; }
         if (typeof data.error === 'string' && data.error.trim() && data.error.length <= 500) finishChat(null, data.error);
         else if (typeof data.answer === 'string' && data.answer.trim() && data.answer.length <= 12000) finishChat(data.answer);
@@ -122,37 +134,91 @@ function createBridge({ origin, port = 47381, onState = () => {}, onPair = () =>
       }
       if (req.url.startsWith('/ai/')) {
         if (!cliAi) { reply(503, { error: '터미널 AI를 지원하는 데스크톱 앱으로 업데이트해 주세요.' }); return; }
-        if (Date.now() - lastSeen > 120000) { reset(); reply(401, { error: 'expired' }); return; }
+        const owner = pairing;
+        if ((req.url === '/ai/work-device' || req.url === '/ai/work-channel' || Object.hasOwn(data, 'deviceRun') || Object.hasOwn(data, 'device')) &&
+            reqOrigin !== origin) { reply(403, { error: '등록된 앱 주소에서만 PC를 연결할 수 있습니다.' }); return; }
+        if (req.url === '/ai/work-channel') {
+          if (!workChannel) { reply(404, { error: 'Telegram 수신을 지원하는 데스크톱 앱이 필요합니다.' }); return; }
+          if (data?.action === 'pause' || data?.action === 'status') {
+            if (data.action === 'pause' && Object.keys(data).length === 1) { configuring?.abort(); }
+            reply(200, await workChannel.request(data));
+            return;
+          }
+          if (configuring) { reply(409, { error: '이 PC의 요청을 먼저 확인해 주세요.' }); return; }
+          const controller = new AbortController();
+          configuring = controller;
+          const disconnected = () => controller.abort();
+          res.once('close', disconnected);
+          try {
+            const result = await workChannel.request(data, controller.signal);
+            if (owner !== pairing || controller.signal.aborted) { reply(401, { error: '연결이 변경되었습니다.' }); return; }
+            reply(200, result);
+          } finally {
+            res.removeListener('close', disconnected);
+            configuring = undefined;
+          }
+          return;
+        }
+        if (req.url === '/ai/work-device') {
+          if (!cliAi.setupWorkDevice) { reply(404, { error: 'PC 등록을 지원하는 데스크톱 앱으로 업데이트해 주세요.' }); return; }
+          if (registering) { reply(409, { error: '이 PC의 등록 확인이 진행 중입니다.' }); return; }
+          const controller = new AbortController();
+          registering = controller;
+          const disconnected = () => controller.abort();
+          res.once('close', disconnected);
+          try {
+            const result = await cliAi.setupWorkDevice(data, controller.signal);
+            if (owner !== pairing || controller.signal.aborted) { reply(401, { error: '연결이 변경되어 등록을 취소했습니다.' }); return; }
+            reply(200, result);
+          } finally {
+            res.removeListener('close', disconnected);
+            registering = undefined;
+          }
+          return;
+        }
+        if (req.url === '/ai/work-state') {
+          if (!cliAi.workState) { reply(404, { error: '업무 상태 조회를 지원하는 데스크톱 앱으로 업데이트해 주세요.' }); return; }
+          reply(200, cliAi.workState(data, owner));
+          return;
+        }
+        const work = hasWorkFields(data);
+        const confirming = req.url === '/ai/work-confirm';
+        if (confirming && (!work || !cliAi.confirmWork)) { reply(400, { error: 'invalid_work_request' }); return; }
+        if (work && (!cliAi.workStatus || !['/ai/status', '/ai/chat', '/ai/work-confirm'].includes(req.url))) { reply(400, { error: 'invalid_work_request' }); return; }
         lastSeen = Date.now();
         if (req.url === '/ai/config') {
           const config = data.settings === undefined ? cliAi.config(data.provider) : cliAi.configure(data.provider, data.settings);
           reply(200, { config, ...(cliAi.status ? { status: cliAi.status(data.provider) } : {}) }); return;
         }
-        if (req.url === '/ai/check') { reply(200, await cliAi.check(data.provider)); return; }
+        if (req.url === '/ai/check') {
+          const result = await cliAi.check(data.provider, owner);
+          if (owner !== pairing) { reply(401, { error: '연결이 변경되어 요청을 취소했습니다.' }); return; }
+          reply(200, result); return;
+        }
         if (req.url === '/ai/models') {
           if (!cliAi.models) { reply(404, { error: '모델 목록 조회를 지원하는 데스크톱 앱으로 업데이트해 주세요.' }); return; }
           const sessionToken = token;
-          const catalog = await cliAi.models(data.provider);
+          const catalog = await cliAi.models(data.provider, owner);
           if (sessionToken !== token) { reply(401, { error: '연결이 변경되어 요청을 취소했습니다.' }); return; }
           reply(200, catalog); return;
         }
         if (req.url === '/ai/status') {
           const sessionToken = token;
-          const status = await cliAi.status(data.provider, data.refresh === true);
+          const result = work ? await cliAi.workStatus(data, owner) : { status: await cliAi.status(data.provider, data.refresh === true, owner) };
           if (sessionToken !== token) { reply(401, { error: '연결이 변경되어 요청을 취소했습니다.' }); return; }
-          reply(200, { status }); return;
+          reply(200, result); return;
         }
         if (req.url === '/ai/cancel') {
           if (typeof data.requestId !== 'string' || !/^[a-f0-9-]{36}$/i.test(data.requestId)) { reply(400, { error: 'invalid_request_id' }); return; }
-          reply(200, { cancelled: cliAi.cancel(data.requestId) }); return;
+          reply(200, { cancelled: cliAi.cancel(data.requestId, owner) }); return;
         }
-        if (req.url === '/ai/chat') {
+        if (req.url === '/ai/chat' || confirming) {
           if (typeof data.requestId !== 'string' || !/^[a-f0-9-]{36}$/i.test(data.requestId)) { reply(400, { error: 'invalid_request_id' }); return; }
           const sessionToken = token;
-          const disconnected = () => cliAi.cancel(data.requestId);
+          const disconnected = () => cliAi.cancel(data.requestId, owner);
           res.once('close', disconnected);
           try {
-            const result = await cliAi.chat(data);
+            const result = confirming ? await cliAi.confirmWork(data, owner) : await cliAi.chat(data, owner);
             if (token !== sessionToken) { reply(401, { error: '연결이 변경되어 요청을 취소했습니다.' }); return; }
             reply(200, result);
           } finally { res.removeListener('close', disconnected); }
@@ -164,7 +230,6 @@ function createBridge({ origin, port = 47381, onState = () => {}, onPair = () =>
             (data.action === 'minimize' && !/^[a-f0-9]{32}$/.test(data.marker || ''))) {
           reply(400, { error: 'invalid_window_action' }); return;
         }
-        if (Date.now() - lastSeen > 120000) { reset(); reply(401, { error: 'expired' }); return; }
         lastSeen = Date.now();
         const ok = await onWindow(data.action, data.marker);
         reply(ok ? 200 : 409, { ok }); return;
@@ -225,7 +290,7 @@ function createBridge({ origin, port = 47381, onState = () => {}, onPair = () =>
       server.once('error', reject);
       server.listen(port, '127.0.0.1', () => resolve(server.address().port));
     }),
-    close: () => new Promise((resolve) => { finishChat(null, '바리스타가 종료되었습니다.'); clearInterval(expiry); cliAi?.close(); server.close(resolve); server.closeAllConnections(); }),
+    close: () => new Promise((resolve) => { registering?.abort(); configuring?.abort(); workChannel?.close(); finishChat(null, '바리스타가 종료되었습니다.'); clearInterval(expiry); cliAi?.close(); server.close(resolve); server.closeAllConnections(); }),
   };
 }
 

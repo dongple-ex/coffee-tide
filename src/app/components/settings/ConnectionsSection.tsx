@@ -8,6 +8,7 @@ import styles from "../../page.module.css";
 import { TelegramConnectionCard } from "./TelegramConnectionCard";
 
 interface Props {
+  accountOwner?: string;
   connections: ConnectionState | null;
   errors: MailsResponse["errors"];
   driveBackupEnabled: boolean;
@@ -35,6 +36,7 @@ interface Props {
 }
 
 export function ConnectionsSection({
+  accountOwner,
   connections,
   errors,
   driveBackupEnabled,
@@ -108,7 +110,7 @@ export function ConnectionsSection({
       )}
 
       <div className={styles.connGrid}>
-        <TelegramConnectionCard />
+        <TelegramConnectionCard key={accountOwner} owner={accountOwner} />
         <div className={styles.connCard}>
           <div className={styles.connHead}>
             <OutlookIcon /> Outlook

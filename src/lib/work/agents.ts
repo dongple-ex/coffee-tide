@@ -1,7 +1,7 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
 import { allowedSource, assigned, assignment, independent, linkedIds, recoverableDenial, taskBoard } from "./access";
-import { ensure, exact, found, id, integer, literal, memoryEnabled, pageQuery, POLICY_VERSION, requireEnabled, requireMemory, revisionMatches, versions, watchEnabled, type Data } from "./protocol";
+import { ensure, exact, found, id, integer, literal, memoryEnabled, pageQuery, POLICY_VERSION, requireEnabled, requireMemory, revisionMatches, versions, watchEnabled, workEnabled, type Data } from "./protocol";
 import { changeRequest } from "./changes";
 import type { Agent, Binding, Permission, Source, VersionRef } from "./records";
 import { available, type WorkStore } from "./store";
@@ -14,6 +14,10 @@ export function agentSummary(agent: Agent) {
     revision: agent.revision, agentRevision: agent.revision, status: agent.status, personaId: agent.persona_id,
     available: active, reason: active ? undefined : agent.status !== "active" ? "담당이 중지되었습니다." : "서버의 Kanana 연결 설정이 필요합니다.",
   };
+}
+
+export function localDraftEnabled(owner: string) {
+  return workEnabled(owner) && process.env.WORK_CLI_USERS?.split(",").some(value => value.trim() === owner) === true;
 }
 
 const codes = { create_document: "draft", revise_document: "suggest", review: "review", use_memory: "use_memory", observe: "observe" };
@@ -50,6 +54,8 @@ async function summary(tx: WorkStore, agent: Agent, binding: Binding, sourceIds:
   return {
     ...info, bindingRevision: binding.revision, bindingStatus: binding.status, policyVersion: POLICY_VERSION,
     available: info.available && binding.status === "active", permissions: binding.permissions.map(p => codes[p]),
+    pcAvailable: localDraftEnabled(tx.owner) && agent.role === "writer" && agent.status === "active" &&
+      binding.status === "active" && binding.permissions.includes("create_document"),
     reason: binding.status === "active" ? info.reason : "이 업무의 배정이 중지되었습니다.",
     sourceIds: [...sourceIds].sort(), sourceRefs,
   };
@@ -83,6 +89,7 @@ async function endPending(tx: WorkStore, agentId: string, taskId?: string) {
   const now = new Date().toISOString();
   for (const status of ["queued", "claimed", "running"] as const) {
     for (const run of await tx.rows("work_agent_runs", { ...match, status }, 6)) {
+      if (status === "running" && run.scope.executionTarget === "device" && run.cancel_requested_at) { continue; }
       tx.put("work_agent_runs", { ...run, revision: run.revision + 1, reason: "ASSIGNMENT_CHANGED", cancel_requested_at: now,
         ...(status === "running" ? {} : { status: "cancelled" as const, prompt: null, lease_id: null, lease_until: null, finished_at: now }) });
     }
