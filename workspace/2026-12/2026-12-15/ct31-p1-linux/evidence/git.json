@@ -1,0 +1,30 @@
+{
+  "as_of": "2026-12-15T18:06:51+09:00",
+  "head": "aa445b6b69882511467b162054071153cb986d13",
+  "implementation": "3e48243cd2e4b30db15104c6b3018a3667b75271",
+  "base": "4220f7af4849aac586381d5ddb9b0c1ff2e2d463",
+  "deployment_records": {
+    "Preview": {
+      "created_at": "2026-12-15T08:15:09Z",
+      "id": 8561160787,
+      "sha": "aa445b6b69882511467b162054071153cb986d13",
+      "status": {
+        "state": "success",
+        "updated_at": "2026-12-15T08:15:09Z"
+      },
+      "routes_to_work_channel": true,
+      "direct_general_claim": false
+    },
+    "Production": {
+      "created_at": "2026-12-09T07:08:02Z",
+      "id": 8402332280,
+      "sha": "4c8efbcd27a2d2eaa85d364514cdd394016782f2",
+      "status": {
+        "state": "success",
+        "updated_at": "2026-12-09T07:08:02Z"
+      },
+      "routes_to_work_channel": false,
+      "direct_general_claim": true
+    }
+  }
+}

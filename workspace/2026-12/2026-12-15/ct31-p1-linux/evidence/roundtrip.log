@@ -1,0 +1,25 @@
+CT31 PASS guards, mock login, existing server mode
+CT31 PASS synthetic device, Ed25519, real signed pull, replay denied
+CT31 PASS expired web pairing HTTP 401 elapsedMs=123083
+CT31 PASS unavailable RPC returns 503, four duplicate updates accepted
+CT31 PASS one mock reply server=2 pc=1 elapsedMs=300134
+CT31 PASS explicit 429 retried once, no replay after lost response
+CT31 PASS status, unsupported writing, cancel, pause, revoke, external calls=0
+PASS PostgREST, receipts, discarded aggregates, revoked synthetic PC, no AI jobs or general history
+delivery counts delivery_unknown|1
+sent|6
+PASS original synthetic link count 1 and hash unchanged through channel rollback
+
+[repeat]
+CT31 PASS guards, mock login, existing server mode
+CT31 PASS synthetic device, Ed25519, real signed pull, replay denied
+CT31 PASS expired web pairing HTTP 401 elapsedMs=123026
+CT31 PASS unavailable RPC returns 503, four duplicate updates accepted
+CT31 PASS one mock reply server=2 pc=1 elapsedMs=300210
+CT31 PASS explicit 429 retried once, no replay after lost response
+CT31 PASS status, unsupported writing, cancel, pause, revoke, external calls=0
+PASS PostgREST, receipts, discarded aggregates, revoked synthetic PC, no work runs or general history
+PASS nine receipts, one original query, two cancellations
+delivery counts delivery_unknown|1
+sent|6
+PASS original synthetic link count 1 and hash unchanged through channel rollback

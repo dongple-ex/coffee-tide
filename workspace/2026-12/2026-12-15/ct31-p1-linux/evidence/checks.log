@@ -1,0 +1,340 @@
+[npm]
+added 456 packages in 22s
+
+[typecheck]
+src/app/components/HeaderControls.tsx(8,30): error TS2307: Cannot find module './brand/coffee-tide-year-end-2026.webp' or its corresponding type declarations.
+src/app/components/HeaderControls.tsx(9,31): error TS2307: Cannot find module './brand/coffee-tide-year-end-light-2026.webp' or its corresponding type declarations.
+
+[after-typegen]
+> coffeetide@1.2.14 typecheck
+> tsc --noEmit -p tsconfig.json
+
+[build]
+✓ Compiled successfully in 51s
+✓ Generating static pages using 1 worker (110/110) in 467ms
+Turbopack build encountered 2 warnings:
+./src/lib/adapters/obsidian.ts:99:24
+Warning: Dynamic filesystem access causes tracing of the whole project
+./src/lib/adapters/obsidian.ts:94:26
+Warning: Dynamic filesystem access causes tracing of the whole project
+
+[web-focused]
+ ✓ src/lib/telegram/worker.test.ts (7 tests) 95ms
+ ✓ src/lib/work/channel.test.ts (7 tests) 41ms
+ ✓ src/app/api/telegram/webhook/route.test.ts (7 tests) 34ms
+ ✓ src/lib/work/channelClient.test.ts (5 tests) 127ms
+ ✓ src/lib/work/deviceIdentity.test.ts (7 tests) 502ms
+ ✓ src/app/api/telegram/link/route.test.ts (3 tests) 39ms
+ ✓ src/lib/auth/apiGuard.test.ts (4 tests) 104ms
+ ✓ src/lib/telegram/sender.test.ts (2 tests) 118ms
+ ✓ src/lib/telegram/config.test.ts (1 test) 7ms
+ ✓ src/lib/telegram/proxy.test.ts (1 test) 10ms
+ Test Files  10 passed (10)
+      Tests  44 passed (44)
+
+[node-focused]
+✔ 30 virtual days, channel traffic counted with zero CLI actions (1216.645637ms)
+✔ signed receiver outlives the browser, sends only aggregates and resumes without web credentials (89.86631ms)
+✔ unknown policy, denial and missing credit cannot turn on the receiver (3.029493ms)
+✔ replacement and inaccessible sources cannot be mistaken for zero tasks (23.244261ms)
+✔ persistent traffic cap includes credentials and renewed sessions, warns and stops at the limit (12.513894ms)
+✔ unlinked server or paused client cannot send a stale result (11.477929ms)
+✔ web and tray use the same freshly retrieved preview, never an arbitrary message or chat (15.028385ms)
+✔ changed ownership, alias, revision, scope, cap or authorization halt the receiver before aggregation (38.232726ms)
+✔ manual share pull also handles waiting work without overlapping a background poll (10.822887ms)
+✔ file change times match the filesystem date on both sides of the millisecond rounding boundary (16.517392ms)
+ℹ tests 10
+ℹ suites 0
+ℹ pass 10
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1653.806972
+
+[web-expanded]
+ ✓ src/lib/ai/desktopAi.test.ts (17 tests) 351ms
+ ✓ src/lib/work/localDraftBridge.test.ts (82 tests) 629ms
+ ✓ src/lib/work/draftClient.test.ts (9 tests) 153ms
+ ✓ src/lib/work/watchSync.test.ts (6 tests) 110ms
+ ✓ src/lib/work/channelClient.test.ts (5 tests) 90ms
+ ✓ src/app/components/canvas/WorkCanvasView.test.tsx (5 tests) 201ms
+ ✓ src/lib/work/localDraftServer.test.ts (30 tests) 416ms
+ ✓ src/lib/work/deviceIdentity.test.ts (7 tests) 206ms
+ ✓ src/lib/work/memoryClient.test.ts (7 tests) 76ms
+ ✓ src/lib/work/localDraftClient.test.ts (34 tests) 336ms
+ ✓ src/lib/work/provider.test.ts (38 tests) 227ms
+ ✓ src/lib/work/watchClient.test.ts (8 tests) 151ms
+ ✓ src/lib/work/personalPolicy.test.ts (10 tests) 129ms
+ ✓ src/lib/work/isolation.test.ts (10 tests) 260ms
+ ✓ src/lib/work/deviceEvents.test.ts (12 tests) 69ms
+ ✓ src/lib/work/reviewClient.test.ts (5 tests) 81ms
+ ✓ src/lib/telegram/worker.test.ts (7 tests) 114ms
+ ✓ src/lib/telegram/sender.test.ts (2 tests) 103ms
+ ✓ src/lib/work/client.test.ts (9 tests) 89ms
+ ✓ src/lib/work/executionTarget.test.ts (11 tests) 84ms
+ ✓ src/app/api/work-runs/route.test.ts (7 tests) 39ms
+ ✓ src/lib/work/watchCompare.test.ts (8 tests) 29ms
+ ✓ src/lib/auth/apiGuard.test.ts (4 tests) 63ms
+ ✓ src/app/api/telegram/webhook/route.test.ts (7 tests) 36ms
+ ✓ src/lib/work/reviewResult.test.ts (6 tests) 31ms
+ ✓ src/lib/work/memoryAccess.test.ts (15 tests) 43ms
+ ✓ src/lib/work/protocol.test.ts (4 tests) 45ms
+ ✓ src/lib/work/channel.test.ts (7 tests) 53ms
+ ✓ src/lib/work/notify.test.ts (4 tests) 37ms
+ ✓ src/app/api/telegram/link/route.test.ts (3 tests) 35ms
+ ✓ src/lib/telegram/proxy.test.ts (1 test) 23ms
+ ✓ src/lib/telegram/config.test.ts (1 test) 8ms
+ ✓ src/lib/work/store.test.ts (2 tests) 8ms
+ Test Files  33 passed (33)
+      Tests  383 passed (383)
+
+[node-all]
+✔ Codex reads only final assistant output and rejects failed or unfinished turns (4.419299ms)
+✔ Claude Max needs a checked PC dialog for the same subscription, model and one request (31.784738ms)
+✔ Claude Max does not treat the initial ticket, browser assertions or cancellation as approval (42.799986ms)
+✔ Claude Max never replays a sent request when the result is missing (12.814216ms)
+✔ Claude Max refuses missing or paid usage, a mismatched account, rollover and drift (233.898095ms)
+✔ Claude Max checks the selected model and never substitutes the latest alias for an older version (1.598687ms)
+✔ Claude Max excludes a clearly separate Fable meter but still requires the common weekly allowance (5.715824ms)
+✔ Claude Max refuses chargeable variants, other plans and incomplete identity (34.804871ms)
+✔ Claude Max rechecks identity and charging conditions before the dialog and before execution (51.231422ms)
+✔ only a native, checked Codex confirmation rotates one ticket and does not start a model (10.136964ms)
+✔ no approval on default cancel (5.556904ms)
+✔ no approval on unchecked (2.849013ms)
+✔ no approval on missing result (2.665531ms)
+✔ no approval on failure (3.940337ms)
+✔ no approval on unavailable (5.505104ms)
+✔ work state never grants permission and an unstarted request remains blocked (1.871848ms)
+✔ work state stays unknown after interruption or an incomplete response (10.714047ms)
+✔ Codex reads every page without a model turn and rejects cursor loops and partial responses (5.083062ms)
+﹣ Windows detector accepts only two clean left Shift taps (2.018208ms) # SKIP
+﹣ Windows hook becomes ready and exits when its parent pipe closes (0.212561ms) # SKIP
+✔ both providers execute once inside an empty workspace via the existing CLI slot, stdin and bounded arguments (131.258649ms)
+✔ work confirmation rejects billing drift, auth changes, invalid signatures, API precedence and changed CLI settings (176.628446ms)
+✔ work confirmation expires, cancels and cannot move between pairings (26.173193ms)
+ℹ tests 163
+ℹ suites 0
+ℹ pass 161
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 2
+ℹ todo 0
+ℹ duration_ms 4332.276636
+
+[web-all]
+ FAIL  src/lib/ai/kanana.test.ts > Kanana HTTP contract > refuses redirects instead of forwarding the authorization header
+AssertionError: expected [] to have a length of 1 but got +0
+ ❯ src/lib/ai/kanana.test.ts:144:22
+ FAIL  src/lib/companion/growthAnalyzer.test.ts > Companion Growth & Mode Engines (Phase 17-D) > 충분한 표본이 있을 때 4축 지표와 실험 제안이 생성된다
+AssertionError: expected false to be true // Object.is equality
+ ❯ src/lib/companion/growthAnalyzer.test.ts:97:49
+ Test Files  2 failed | 133 passed (135)
+      Tests  2 failed | 1102 passed (1104)
+
+[web-rerun]
+ FAIL  src/lib/ai/kanana.test.ts > Kanana HTTP contract > refuses redirects instead of forwarding the authorization header
+AssertionError: expected [] to have a length of 1 but got +0
+ FAIL  src/lib/companion/growthAnalyzer.test.ts > Companion Growth & Mode Engines (Phase 17-D) > 충분한 표본이 있을 때 4축 지표와 실험 제안이 생성된다
+AssertionError: expected false to be true // Object.is equality
+ Test Files  2 failed | 133 passed (135)
+      Tests  2 failed | 1102 passed (1104)
+
+[web-isolated]
+ FAIL  src/lib/ai/kanana.test.ts > Kanana HTTP contract > refuses redirects instead of forwarding the authorization header
+AssertionError: expected [] to have a length of 1 but got +0
+ FAIL  src/lib/companion/growthAnalyzer.test.ts > Companion Growth & Mode Engines (Phase 17-D) > 충분한 표본이 있을 때 4축 지표와 실험 제안이 생성된다
+AssertionError: expected false to be true // Object.is equality
+ Test Files  2 failed (2)
+      Tests  2 failed | 35 passed (37)
+
+[pr3-check]
+ FAIL  src/lib/ai/kanana.test.ts > Kanana HTTP contract > refuses redirects instead of forwarding the authorization header
+AssertionError: expected [] to have a length of 1 but got +0
+ FAIL  src/lib/companion/growthAnalyzer.test.ts > Companion Growth & Mode Engines (Phase 17-D) > 충분한 표본이 있을 때 4축 지표와 실험 제안이 생성된다
+AssertionError: expected false to be true // Object.is equality
+ Test Files  2 failed (2)
+      Tests  2 failed | 35 passed (37)
+
+[pr3-redirect]
+ Test Files  1 passed (1)
+      Tests  1 passed | 31 skipped (32)
+
+[head-redirect]
+ Test Files  1 passed (1)
+      Tests  1 passed | 31 skipped (32)
+
+[tray-smoke]
+{"runtime":"node","mock":true,"elapsedMs":124111,"webExpired":true,"pulls":3,"replies":[{"server":2,"pc":1}]}
+
+[verify_postgres]
+legacy counts ['3', '1', '1', '1', '1']
+PR3 baseline accepted unapproved claim in rolled-back fixture
+migration, rollback, reapply OK
+PASS duplicate delivery receipt race, no body/card, cancelled device cannot be requeued
+PASS concurrent claims, ownership, stale generations, completion guard, limits and legacy rows
+
+[verify_local_card]
+PASS roles, rollback, reapply, initial counts [0, 1, 1, 0, 0, 0, 0, 0]
+PASS concurrent A1 requests, exactly one card and event
+PASS stale board, revoked access, expiry, duplicate ID, malformed changes and size
+PASS A1 retained, one A2, no runs, outputs, receipts or alerts, rollback preserved counts [2, 3, 3, 2, 0, 0, 0, 0]
+
+[verify_devices]
+PASS single-use confirmation, challenge and nonce, replacement, old key and expiry checks
+Lookup 1 Index Scan planned 1 actual 1.0 time 0.089 ms
+Lookup 2 Index Scan planned 1 actual 1.0 time 0.061 ms
+PASS ACL, revoke, guarded rollback and reapply
+
+[verify_device_runs]
+PASS legacy server and held runs, ACL, migration, rollback, reapply [1, 1, 1, 0, 2, 0, 0, 0]
+PLAN [('Index Scan', 1, 1.0)] 0.083 ms
+PLAN [('Index Scan', 1, 1.0)] 0.116 ms
+PASS competing claims, per-run lease, revocation, unknown recovery, stale events [8, 1, 1, 0, 3, 1, 1, 0]
+PASS single attached card, cancellation, rollback retains output and receipt [15, 2, 2, 0, 4, 1, 3, 0]
+
+[verify_channel]
+PASS definite rejection permits one delayed retry only
+PASS server & PC scopes, duplicate update, 4 concurrent claims, reply references, pause, revocation, no general AI history
+PASS monthly limit and absent consent
+PASS cancellation during throttling, budget reserve, verified normal replies
+queue plan Index Scan 0.029
+PASS unlink, relink and rollback
+
+[share]
+PASS legacy server and held runs, ACL, migration, rollback, reapply [1, 1, 1, 0, 2, 0, 0, 0]
+PLAN [('Index Scan', 1, 1.0)] 0.205 ms
+PLAN [('Index Scan', 1, 1.0)] 0.292 ms
+PASS competing claims, per-run lease, revocation, unknown recovery, stale events [8, 1, 1, 0, 3, 1, 1, 0]
+PASS single attached card, cancellation, rollback retains output and receipt [15, 2, 2, 0, 4, 1, 3, 0]
+PASS four identical shares, one delivery, one claim, no body, no retry on unknown
+PASS paused before claim, original draft, board, run and Telegram link hashes unchanged
+
+[round-fast-1]
+CT31 PASS guards, mock login, existing server mode
+CT31 PASS synthetic device, Ed25519, real signed pull, replay denied
+CT31 PASS unavailable RPC returns 503, four duplicate updates accepted
+CT31 PASS one mock reply server=2 pc=1 elapsedMs=243
+CT31 PASS explicit 429 retried once, no replay after lost response
+CT31 PASS status, unsupported writing, cancel, pause, revoke, external calls=0
+PASS PostgREST, receipts, discarded aggregates, revoked synthetic PC, no AI jobs or general history
+delivery counts delivery_unknown|1
+sent|6
+PASS original synthetic link count 1 and hash unchanged through channel rollback
+
+[round-fast-2]
+CT31 PASS guards, mock login, existing server mode
+CT31 PASS synthetic device, Ed25519, real signed pull, replay denied
+CT31 PASS unavailable RPC returns 503, four duplicate updates accepted
+CT31 PASS one mock reply server=2 pc=1 elapsedMs=241
+CT31 PASS explicit 429 retried once, no replay after lost response
+CT31 PASS status, unsupported writing, cancel, pause, revoke, external calls=0
+PASS PostgREST, receipts, discarded aggregates, revoked synthetic PC, no work runs or general history
+PASS nine receipts, one original query, two cancellations
+delivery counts delivery_unknown|1
+sent|6
+PASS original synthetic link count 1 and hash unchanged through channel rollback
+
+[pg18-channel]
+PASS definite rejection permits one delayed retry only
+PASS server & PC scopes, duplicate update, 4 concurrent claims, reply references, pause, revocation, no general AI history
+PASS monthly limit and absent consent
+PASS cancellation during throttling, budget reserve, verified normal replies
+queue plan Index Scan 0.027
+PASS unlink, relink and rollback
+
+[pg18-fast]
+CT31 PASS guards, mock login, existing server mode
+CT31 PASS synthetic device, Ed25519, real signed pull, replay denied
+CT31 PASS unavailable RPC returns 503, four duplicate updates accepted
+CT31 PASS one mock reply server=2 pc=1 elapsedMs=286
+CT31 PASS explicit 429 retried once, no replay after lost response
+CT31 PASS status, unsupported writing, cancel, pause, revoke, external calls=0
+PASS PostgREST, receipts, discarded aggregates, revoked synthetic PC, no work runs or general history
+PASS nine receipts, one original query, two cancellations
+delivery counts delivery_unknown|1
+sent|6
+PASS original synthetic link count 1 and hash unchanged through channel rollback
+
+[pg19-before-channel]
+PASS legacy RPC classified a PC command as a general event, transaction rolled back
+CT31 PASS no PC access, real missing RPC PGRST202, general and PC HTTP 503, external calls=0
+PASS missing channel function, no receipts, no events, no work runs, original link unchanged
+
+[pg19-after-channel]
+CT31 PASS guards, mock login, existing server mode
+CT31 PASS synthetic device, Ed25519, real signed pull, replay denied
+CT31 PASS unavailable RPC returns 503, four duplicate updates accepted
+CT31 PASS one mock reply server=2 pc=1 elapsedMs=254
+CT31 PASS explicit 429 retried once, no replay after lost response
+CT31 PASS status, unsupported writing, cancel, pause, revoke, external calls=0
+PASS PostgREST, receipts, discarded aggregates, revoked synthetic PC, no work runs or general history
+PASS nine receipts, one original query, two cancellations
+delivery counts delivery_unknown|1
+sent|6
+PASS original synthetic link count 1 and hash unchanged through channel rollback
+
+[pg18-before-channel]
+PASS legacy RPC classified a PC command as a general event, transaction rolled back
+CT31 PASS no PC access, real missing RPC PGRST202, general and PC HTTP 503, external calls=0
+PASS missing channel function, no receipts, no events, no work runs, original link unchanged
+
+[pg18-after-channel]
+CT31 PASS guards, mock login, existing server mode
+CT31 PASS synthetic device, Ed25519, real signed pull, replay denied
+CT31 PASS unavailable RPC returns 503, four duplicate updates accepted
+CT31 PASS one mock reply server=2 pc=1 elapsedMs=566
+CT31 PASS explicit 429 retried once, no replay after lost response
+CT31 PASS status, unsupported writing, cancel, pause, revoke, external calls=0
+PASS PostgREST, receipts, discarded aggregates, revoked synthetic PC, no work runs or general history
+PASS nine receipts, one original query, two cancellations
+delivery counts delivery_unknown|1
+sent|6
+PASS original synthetic link count 1 and hash unchanged through channel rollback
+
+[kanana-loopback-file]
+loopback 11 create -
+loopback 11 error 23
+loopback 12 create -
+loopback 12 headers 200
+loopback 12 error 23
+loopback 13 create -
+loopback 13 error UND_ERR_SOCKET
+loopback 14 create -
+loopback 14 headers 200
+AssertionError: expected [] to have a length of 1 but got +0
+      Tests  1 failed | 31 passed (32)
+
+[kanana-loopback-solo]
+loopback 1 create -
+loopback 1 headers 307
+      Tests  1 passed | 31 skipped (32)
+
+[nft-file-traces]
+worktree {"distinct": 2362, "external": 0, "workspace": 20, "doc": 84, "supabase": 34, "desktop": 59, "scratch": 2, "output": 8, "tests": 151, "this_task": 1}
+export {"distinct": 2009, "external": 0, "workspace": 0, "doc": 0, "supabase": 0, "desktop": 0, "scratch": 0, "output": 0, "tests": 0, "this_task": 0}
+✓ Compiled successfully in 51s
+✓ Generating static pages using 1 worker (110/110) in 385ms
+Turbopack build encountered 2 warnings:
+./src/lib/adapters/obsidian.ts:99:24
+Warning: Dynamic filesystem access causes tracing of the whole project
+./src/lib/adapters/obsidian.ts:94:26
+Warning: Dynamic filesystem access causes tracing of the whole project
+
+[export-missing]
+PASS legacy RPC classified a PC command as a general event, transaction rolled back
+CT31 PASS no PC access, real missing RPC PGRST202, general and PC HTTP 503, external calls=0
+PASS missing channel function, no receipts, no events, no work runs, original link unchanged
+
+[export-fast]
+CT31 PASS guards, mock login, existing server mode
+CT31 PASS synthetic device, Ed25519, real signed pull, replay denied
+CT31 PASS unavailable RPC returns 503, four duplicate updates accepted
+CT31 PASS one mock reply server=2 pc=1 elapsedMs=273
+CT31 PASS explicit 429 retried once, no replay after lost response
+CT31 PASS status, unsupported writing, cancel, pause, revoke, external calls=0
+PASS PostgREST, receipts, discarded aggregates, revoked synthetic PC, no work runs or general history
+PASS nine receipts, one original query, two cancellations
+delivery counts delivery_unknown|1
+sent|6
+PASS original synthetic link count 1 and hash unchanged through channel rollback
