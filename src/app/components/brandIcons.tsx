@@ -113,3 +113,27 @@ export function KakaoTalkIcon({ size = 18 }: BrandIconProps) {
     </svg>
   );
 }
+
+export function NaverMailIcon({ size = 18 }: BrandIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" role="img" aria-label="네이버 메일">
+      <rect width="24" height="24" rx="5" fill="#03C75A" />
+      <path
+        fill="#FFFFFF"
+        d="M14.8 17.5l-4.7-6.9v6.9H7V6.5h3.2l4.7 6.9V6.5h3.1v11h-3.2z"
+      />
+    </svg>
+  );
+}
+
+export function KakaoMailIcon({ size = 18 }: BrandIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" role="img" aria-label="카카오메일">
+      <rect width="24" height="24" rx="5" fill="#FEE500" />
+      <path
+        fill="#3A1D1D"
+        d="M5.5 7.5h13c.55 0 1 .45 1 1v7c0 .55-.45 1-1 1h-13c-.55 0-1-.45-1-1v-7c0-.55.45-1 1-1zm.9 1.5 5.6 3.9L17.6 9H6.4zm11.6 1.5-5.57 3.88a.75.75 0 0 1-.86 0L6 10.5V15h12v-4.5z"
+      />
+    </svg>
+  );
+}

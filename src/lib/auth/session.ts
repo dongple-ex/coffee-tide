@@ -26,6 +26,13 @@ export interface SessionData {
   // Notion
   notionToken?: string;
   notionDbId?: string;
+  // IMAP 메일 (네이버·카카오 — 앱 비밀번호 방식, 필드 대응은 mail/imapMailSession.ts)
+  naverEmail?: string;
+  naverImapUser?: string;
+  naverImapPassword?: string;
+  kakaoEmail?: string;
+  kakaoImapUser?: string;
+  kakaoImapPassword?: string;
   // 로컬 파일 기반 연동 (데스크톱 전용 — doc/04-mobile-strategy.md §3)
   obsidianVaultPath?: string;
   localDocPaths?: string[]; // 로컬 문서는 여러 폴더 지원 (최대 5개)

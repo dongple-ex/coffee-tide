@@ -202,7 +202,7 @@ export function parseTaskActionIntent(
     const rawTarget = replyMatch[1];
     const draftInstruction = replyMatch[2]?.trim();
     const cleanKey = cleanTargetKeyword(rawTarget);
-    const matched = matchTasks(cleanKey, items.filter(item => item.source === "gmail" || item.source === "outlook"), { includeCompleted: true });
+    const matched = matchTasks(cleanKey, items.filter(item => item.source === "gmail" || item.source === "outlook" || item.source === "naver" || item.source === "kakao"), { includeCompleted: true });
 
     if (matched.length === 1) {
       const item = matched[0];

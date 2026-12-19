@@ -2,9 +2,11 @@
 
 import React, { useState } from "react";
 import { BrowserFolderInfo, BrowserFolderKind } from "@/lib/browser/localFolders";
+import { IMAP_MAIL_PROVIDER_IDS, ImapMailProviderId } from "@/lib/mail/imapMailProviders";
 import { ConnectionState, MailsResponse } from "@/lib/types/unified";
 import { GoogleIcon, NotionIcon, ObsidianIcon, OutlookIcon } from "../brandIcons";
 import styles from "../../page.module.css";
+import { MailAccountCard } from "./MailAccountCard";
 import { TelegramConnectionCard } from "./TelegramConnectionCard";
 
 interface Props {
@@ -25,6 +27,8 @@ interface Props {
   onConnectPath: (route: string, path: string) => void;
   /** @returns 성공 여부 — 성공했을 때만 입력값을 비운다 */
   onConnectNotion: (token: string, dbId: string) => Promise<boolean>;
+  /** @returns 성공 여부 — 성공했을 때만 입력값을 비운다 */
+  onConnectMail: (provider: ImapMailProviderId, email: string, password: string) => Promise<boolean>;
   onAddLocalDocFolder: (path: string) => Promise<boolean>;
   onRemoveLocalDocFolder: (path: string) => void;
   onConnectBrowserFolder: (kind: BrowserFolderKind) => void;
@@ -49,6 +53,7 @@ export function ConnectionsSection({
   onDisconnect,
   onConnectPath,
   onConnectNotion,
+  onConnectMail,
   onAddLocalDocFolder,
   onRemoveLocalDocFolder,
   onConnectBrowserFolder,
@@ -186,6 +191,18 @@ export function ConnectionsSection({
             </div>
           </div>
         </div>
+
+        {IMAP_MAIL_PROVIDER_IDS.map((provider) => (
+          <MailAccountCard
+            key={provider}
+            provider={provider}
+            connected={Boolean(connections?.[provider])}
+            email={provider === "naver" ? connections?.naverEmail : connections?.kakaoEmail}
+            error={errors?.[provider]}
+            onConnect={onConnectMail}
+            onDisconnect={(target) => onDisconnect(`mail/${target}`)}
+          />
+        ))}
 
         <div className={styles.connCard}>
           <div className={styles.connHead}>

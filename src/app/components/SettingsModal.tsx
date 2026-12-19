@@ -6,6 +6,7 @@ import { AppShortcut } from "@/lib/types/appShortcut";
 import { CommuteConfig, CommuteTimetable } from "@/lib/types/commute";
 import { ConnectionState } from "@/lib/types/unified";
 import { BrowserFolderInfo, BrowserFolderKind } from "@/lib/browser/localFolders";
+import type { ImapMailProviderId } from "@/lib/mail/imapMailProviders";
 import { CopilotUserConfig } from "@/lib/ai/harness";
 import type { DataStorageStatus } from "@/lib/types/storage";
 import { CopilotCustomSection } from "./settings/CopilotCustomSection";
@@ -95,6 +96,7 @@ export interface SettingsModalProps {
   onDisconnect: (route: string, method?: "POST" | "DELETE") => void;
   onConnectPath: (route: string, path: string) => void;
   onConnectNotion: (token: string, dbId: string) => Promise<boolean>;
+  onConnectMail: (provider: ImapMailProviderId, email: string, password: string) => Promise<boolean>;
   onAddLocalDocFolder: (path: string) => Promise<boolean>;
   onRemoveLocalDocFolder: (path: string) => void;
   onConnectBrowserFolder: (kind: BrowserFolderKind) => void;
@@ -183,6 +185,7 @@ export function SettingsModal({
   onDisconnect,
   onConnectPath,
   onConnectNotion,
+  onConnectMail,
   onAddLocalDocFolder,
   onRemoveLocalDocFolder,
   onConnectBrowserFolder,
@@ -433,6 +436,7 @@ export function SettingsModal({
               onDisconnect={onDisconnect}
               onConnectPath={onConnectPath}
               onConnectNotion={onConnectNotion}
+              onConnectMail={onConnectMail}
               onAddLocalDocFolder={onAddLocalDocFolder}
               onRemoveLocalDocFolder={onRemoveLocalDocFolder}
               onConnectBrowserFolder={onConnectBrowserFolder}

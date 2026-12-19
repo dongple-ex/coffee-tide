@@ -30,6 +30,9 @@ export default function PrivacyPage() {
             <li>업무·메모·위젯·규칙·설정·Spark 브리핑: 업무 화면과 AI 브리핑 제공</li>
             <li>선택한 외부 서비스의 접근·갱신 토큰: Gmail, Calendar, Drive, Outlook, Notion 기능 수행</li>
             <li>
+              연결한 네이버 메일·카카오메일의 주소와 앱 비밀번호(암호화 저장): 받은편지함 읽기 전용 조회
+            </li>
+            <li>
               페르소나·컴패니언 기억 및 상호작용 이력(선택 기능): 대화 맥락 유지, 호감도·성장
               분석 제공(설정에서 비활성화하거나 언제든 삭제 가능)
             </li>
@@ -68,7 +71,7 @@ export default function PrivacyPage() {
         <section>
           <h2>2. 외부 서비스 이용</h2>
           <p>
-            사용자가 연동하거나 기능을 실행할 때 Google, Microsoft, Notion, Supabase 및 설정된
+            사용자가 연동하거나 기능을 실행할 때 Google, Microsoft, 네이버, 카카오, Notion, Supabase 및 설정된
             AI 제공자에게 필요한 범위의 정보가 전송될 수 있습니다. 또한 사용자가 해당 선택 기능을
             사용하는 경우에 한해 아래 외부 서비스와 통신합니다.
           </p>
@@ -173,7 +176,7 @@ export default function PrivacyPage() {
         <section>
           <h2>6. 이용자의 권리</h2>
           <p>
-            설정에서 외부 서비스 연동(Google·Outlook·Notion·Telegram 등)을 해제하거나 계정을
+            설정에서 외부 서비스 연동(Google·Outlook·네이버 메일·카카오메일·Notion·Telegram 등)을 해제하거나 계정을
             삭제할 수 있으며, 컴패니언 기억은 개별 수정·삭제 또는 전체 삭제할 수 있습니다.
             브라우저에 남은 게스트·로컬 데이터는 브라우저의 사이트 데이터 삭제 기능으로 제거할 수
             있습니다. Google Drive 연동을 해제하면 이후 회의 파일의 조회·저장과 분석 재개가

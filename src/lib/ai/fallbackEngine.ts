@@ -178,16 +178,16 @@ export function parseRuleFallback(text: string): AutomationRule | null {
   if (/(제목|title)/.test(t)) field = "title";
   else if (/(본문|내용|content)/.test(t)) field = "content";
   else if (/(보낸|발신|from|sender)/.test(t)) field = "sender";
-  else if (/(노션|notion|아웃룩|outlook|지메일|gmail|옵시디언|obsidian)/i.test(t)) field = "source";
+  else if (/(노션|notion|아웃룩|outlook|지메일|gmail|네이버|naver|카카오|kakao|옵시디언|obsidian)/i.test(t)) field = "source";
 
   let value = "";
   const quoted = t.match(/["'“”]([^"'“”]+)["'“”]/);
   if (quoted) {
     value = quoted[1];
   } else if (field === "source") {
-    const src = t.match(/(노션|notion|아웃룩|outlook|지메일|gmail|옵시디언|obsidian)/i)?.[1] ?? "";
+    const src = t.match(/(노션|notion|아웃룩|outlook|지메일|gmail|네이버|naver|카카오|kakao|옵시디언|obsidian)/i)?.[1] ?? "";
     value =
-      { 노션: "notion", 아웃룩: "outlook", 지메일: "gmail", 옵시디언: "obsidian" }[src] ||
+      { 노션: "notion", 아웃룩: "outlook", 지메일: "gmail", 네이버: "naver", 카카오: "kakao", 옵시디언: "obsidian" }[src] ||
       src.toLowerCase();
   } else {
     // "제목에 X 있으면/포함되면" 문형에서 키워드 추출

@@ -1,0 +1,267 @@
+// IMAP 어댑터 시험 — 로컬에 띄운 가짜 IMAP 서버와 실제 imapflow 클라이언트로 통신 과정을 확인한다.
+// 외부 메일 서버에는 접속하지 않는다.
+
+import net from "node:net";
+import type { AddressInfo } from "node:net";
+import { ImapFlow } from "imapflow";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { ImapAuthError, ImapClientFactory, ImapMailAdapter, pickTextPart } from "./imapMail";
+
+const PASSWORD = "app-password";
+const EUC_KR_HELLO = Buffer.from([0xbe, 0xc8, 0xb3, 0xe7, 0xc7, 0xcf, 0xbc, 0xbc, 0xbf, 0xe4]); // 안녕하세요
+const encodedWord = (text: string) => `=?UTF-8?B?${Buffer.from(text, "utf8").toString("base64")}?=`;
+
+interface FakeMessage {
+  uid: number;
+  internalDate: string;
+  envelope: string;
+  bodyStructure: string;
+  /** FETCH BODY[...] 섹션 이름별 원문 (HEADER, TEXT, 1.MIME, 1 …) */
+  sections: Record<string, Buffer>;
+}
+
+const MESSAGES: FakeMessage[] = [
+  {
+    uid: 10,
+    internalDate: "17-Dec-2026 08:00:00 +0900",
+    envelope: `("Thu, 17 Dec 2026 08:00:00 +0900" "Plain subject" ((NIL NIL "news" "example.com")) NIL NIL NIL NIL NIL NIL "<m10@example.com>")`,
+    bodyStructure: `("TEXT" "HTML" ("CHARSET" "UTF-8") NIL NIL "QUOTED-PRINTABLE" 64 1)`,
+    sections: {
+      HEADER: Buffer.from(
+        "Content-Type: text/html; charset=UTF-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n"
+      ),
+      TEXT: Buffer.from(
+        "<html><style>p{color:red}</style><p>Hello&nbsp;<b>=EC=BB=A4=ED=94=BC</b></p></html>"
+      ),
+    },
+  },
+  {
+    uid: 11,
+    internalDate: "18-Dec-2026 09:30:00 +0900",
+    envelope: `("Fri, 18 Dec 2026 09:30:00 +0900" "${encodedWord("견적 회신")}" (("${encodedWord("이영희")}" NIL "yhlee" "example.com")) NIL NIL NIL NIL NIL NIL "<m11@example.com>")`,
+    bodyStructure: `(("TEXT" "PLAIN" ("CHARSET" "EUC-KR") NIL NIL "BASE64" 16 1)("TEXT" "HTML" ("CHARSET" "UTF-8") NIL NIL "7BIT" 20 1) "ALTERNATIVE")`,
+    sections: {
+      "1.MIME": Buffer.from(
+        "Content-Type: text/plain; charset=EUC-KR\r\nContent-Transfer-Encoding: base64\r\n\r\n"
+      ),
+      "1": Buffer.from(EUC_KR_HELLO.toString("base64")),
+      "2.MIME": Buffer.from("Content-Type: text/html; charset=UTF-8\r\n\r\n"),
+      "2": Buffer.from("<p>html part</p>"),
+    },
+  },
+];
+
+function startFakeImapServer(commands: string[]) {
+  const sockets = new Set<net.Socket>();
+  const server = net.createServer((socket) => {
+    sockets.add(socket);
+    socket.on("close", () => sockets.delete(socket));
+    socket.on("error", () => undefined);
+    const send = (line: string) => socket.write(`${line}\r\n`);
+    let pendingAuthTag: string | null = null;
+    let buffer = "";
+    send("* OK IMAP4rev1 fake server ready");
+
+    socket.on("data", (data) => {
+      buffer += data.toString("latin1");
+      let end: number;
+      while ((end = buffer.indexOf("\r\n")) >= 0) {
+        const line = buffer.slice(0, end);
+        buffer = buffer.slice(end + 2);
+
+        if (pendingAuthTag) {
+          const tag = pendingAuthTag;
+          pendingAuthTag = null;
+          const [, , password] = Buffer.from(line, "base64").toString("utf8").split("\0");
+          if (password === PASSWORD) {
+            send(`${tag} OK authenticated`);
+          } else {
+            send(`${tag} NO [AUTHENTICATIONFAILED] Invalid credentials`);
+          }
+          continue;
+        }
+
+        const [tag, ...rest] = line.split(" ");
+        const command = rest.join(" ");
+        commands.push(command);
+        const upper = command.toUpperCase();
+
+        if (upper === "CAPABILITY") {
+          send("* CAPABILITY IMAP4rev1 UIDPLUS AUTH=PLAIN");
+          send(`${tag} OK done`);
+        } else if (upper === "AUTHENTICATE PLAIN") {
+          pendingAuthTag = tag;
+          send("+ ");
+        } else if (upper.startsWith("EXAMINE") || upper.startsWith("SELECT")) {
+          send(`* ${MESSAGES.length} EXISTS`);
+          send("* OK [UIDVALIDITY 777] UIDs valid");
+          send("* OK [UIDNEXT 12] next");
+          send(`${tag} OK [READ-ONLY] done`);
+        } else if (upper.startsWith("UID SEARCH")) {
+          send(`* SEARCH ${MESSAGES.map((m) => m.uid).join(" ")}`);
+          send(`${tag} OK done`);
+        } else if (upper.startsWith("UID FETCH")) {
+          const [, , range, ...queryParts] = command.split(" ");
+          const query = queryParts.join(" ");
+          const uids = range.split(",").map(Number);
+          MESSAGES.forEach((message, index) => {
+            if (!uids.includes(message.uid)) return;
+            const items = [`UID ${message.uid}`];
+            if (/INTERNALDATE/i.test(query)) items.push(`INTERNALDATE "${message.internalDate}"`);
+            if (/ENVELOPE/i.test(query)) items.push(`ENVELOPE ${message.envelope}`);
+            if (/BODYSTRUCTURE/i.test(query)) items.push(`BODYSTRUCTURE ${message.bodyStructure}`);
+            if (/RFC822\.SIZE/i.test(query)) items.push("RFC822.SIZE 2048");
+            socket.write(`* ${index + 1} FETCH (${items.join(" ")}`);
+            for (const body of query.matchAll(/BODY(?:\.PEEK)?\[([^\]]*)\](?:<(\d+)\.(\d+)>)?/gi)) {
+              const [, section, start, length] = body;
+              const whole = message.sections[section] ?? Buffer.alloc(0);
+              const offset = start ? Number(start) : 0;
+              const chunk = whole.subarray(offset, length ? offset + Number(length) : undefined);
+              const origin = start ? `<${offset}>` : "";
+              socket.write(` BODY[${section}]${origin} {${chunk.length}}\r\n`);
+              socket.write(chunk);
+            }
+            socket.write(")\r\n");
+          });
+          send(`${tag} OK done`);
+        } else if (upper === "LOGOUT") {
+          send("* BYE bye");
+          send(`${tag} OK done`);
+          socket.end();
+        } else {
+          send(`${tag} OK done`);
+        }
+      }
+    });
+  });
+
+  return new Promise<{ port: number; close: () => Promise<void> }>((resolve) => {
+    server.listen(0, "127.0.0.1", () => {
+      resolve({
+        port: (server.address() as AddressInfo).port,
+        close: () =>
+          new Promise<void>((done) => {
+            sockets.forEach((socket) => socket.destroy());
+            server.close(() => done());
+          }),
+      });
+    });
+  });
+}
+
+describe("ImapMailAdapter (가짜 IMAP 서버)", () => {
+  let commands: string[];
+  let fake: Awaited<ReturnType<typeof startFakeImapServer>>;
+  let factory: ImapClientFactory;
+
+  beforeEach(async () => {
+    commands = [];
+    fake = await startFakeImapServer(commands);
+    factory = ({ user, password, verifyOnly }) =>
+      new ImapFlow({
+        host: "127.0.0.1",
+        port: fake.port,
+        secure: false,
+        auth: { user, pass: password },
+        logger: false,
+        disableAutoIdle: true,
+        verifyOnly,
+      });
+  });
+
+  afterEach(async () => {
+    await fake.close();
+  });
+
+  it("받은편지함을 읽기 전용으로 열고 최신 메일부터 공통 형식으로 돌려준다", async () => {
+    const adapter = new ImapMailAdapter("naver", { user: "barista", password: PASSWORD }, factory);
+
+    const items = await adapter.fetchRecent(20, new Date("2026-12-05T00:00:00Z"));
+
+    expect(items).toEqual([
+      {
+        id: "naver-777-11",
+        source: "naver",
+        title: "견적 회신",
+        content: "안녕하세요",
+        created_at: "2026-12-18T00:30:00.000Z",
+        author: { name: "이영희", email: "yhlee@example.com" },
+        url: "https://mail.naver.com/",
+        status: "pending",
+      },
+      {
+        id: "naver-777-10",
+        source: "naver",
+        title: "Plain subject",
+        content: "Hello 커피",
+        created_at: "2026-12-16T23:00:00.000Z",
+        author: { name: "news@example.com", email: "news@example.com" },
+        url: "https://mail.naver.com/",
+        status: "pending",
+      },
+    ]);
+    expect(commands).toContain("EXAMINE INBOX");
+    expect(commands.some((c) => c.toUpperCase().startsWith("SELECT"))).toBe(false);
+    expect(commands).toContain("UID SEARCH SINCE 05-Dec-2026");
+    expect(commands.some((c) => /STORE|APPEND|EXPUNGE|DELETE/i.test(c))).toBe(false);
+    expect(commands.at(-1)).toBe("LOGOUT");
+  });
+
+  it("limit보다 많은 메일이 있으면 최신 메일만 가져온다", async () => {
+    const adapter = new ImapMailAdapter("kakao", { user: "barista@kakao.com", password: PASSWORD }, factory);
+
+    const items = await adapter.fetchRecent(1, new Date("2026-12-05T00:00:00Z"));
+
+    expect(items.map((item) => item.id)).toEqual(["kakao-777-11"]);
+    expect(items[0].url).toBe("https://mail.kakao.com/");
+    expect(commands.filter((c) => /^UID FETCH 10\b/i.test(c))).toEqual([]);
+  });
+
+  it("verify는 로그인만 확인하고 메일함을 열지 않는다", async () => {
+    const adapter = new ImapMailAdapter("naver", { user: "barista", password: PASSWORD }, factory);
+
+    await expect(adapter.verify()).resolves.toBeUndefined();
+
+    expect(commands.some((c) => /^(EXAMINE|SELECT|UID)/i.test(c))).toBe(false);
+  });
+
+  it("비밀번호가 틀리면 ImapAuthError를 던진다", async () => {
+    const adapter = new ImapMailAdapter("naver", { user: "barista", password: "wrong" }, factory);
+
+    await expect(adapter.verify()).rejects.toBeInstanceOf(ImapAuthError);
+    await expect(adapter.fetchRecent(5, new Date())).rejects.toMatchObject({ provider: "naver" });
+  });
+
+  it("서버에 접속할 수 없으면 인증 오류가 아닌 접속 오류를 던진다", async () => {
+    await fake.close();
+    const adapter = new ImapMailAdapter("naver", { user: "barista", password: PASSWORD }, factory);
+
+    const error = await adapter.verify().catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(ImapAuthError);
+  });
+});
+
+describe("pickTextPart", () => {
+  it("첨부 파일로 온 텍스트는 본문으로 쓰지 않는다", () => {
+    expect(
+      pickTextPart({
+        type: "multipart/mixed",
+        childNodes: [
+          { part: "1", type: "text/plain", disposition: "attachment" },
+          { part: "2", type: "text/html" },
+        ],
+      })
+    ).toEqual({ part: "2", html: true });
+  });
+
+  it("단일 파트 메일은 파트 번호 1을 쓴다", () => {
+    expect(pickTextPart({ type: "text/plain" })).toEqual({ part: "1", html: false });
+  });
+
+  it("텍스트 파트가 없으면 null을 돌려준다", () => {
+    expect(pickTextPart({ type: "application/pdf", part: "1" })).toBeNull();
+    expect(pickTextPart(undefined)).toBeNull();
+  });
+});

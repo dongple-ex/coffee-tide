@@ -11,8 +11,29 @@ import {
   createAdminSupabaseClient,
   createServerSupabaseClient,
 } from "@/lib/supabase/server";
+import {
+  IMAP_MAIL_PROVIDER_IDS,
+  type ImapMailProviderId,
+  isImapMailProviderId,
+} from "@/lib/mail/imapMailProviders";
+import {
+  imapMailSessionFields,
+  readImapMailCredentials,
+  withoutImapMailCredentials,
+} from "@/lib/mail/imapMailSession";
 
-export type IntegrationProvider = "google" | "outlook" | "notion";
+export type IntegrationProvider = "google" | "outlook" | "notion" | ImapMailProviderId;
+
+// user_integrations.provider CHECK 제약과 같은 집합이어야 한다 (supabase/migrations 참조)
+const INTEGRATION_PROVIDERS: readonly IntegrationProvider[] = [
+  "google",
+  "outlook",
+  "notion",
+  ...IMAP_MAIL_PROVIDER_IDS,
+];
+
+/** stored: 서버 저장소에 저장, unavailable: 서버 저장소 없음(쿠키 세션 사용), rejected: 저장소가 저장을 거절 */
+export type IntegrationStoreStatus = "stored" | "unavailable" | "rejected";
 
 type GoogleCredentials = Pick<
   SessionData,
@@ -23,7 +44,12 @@ type OutlookCredentials = Pick<
   "outlookToken" | "outlookRefreshToken" | "outlookTokenExpiry" | "outlookEmail"
 >;
 type NotionCredentials = Pick<SessionData, "notionToken" | "notionDbId">;
-type IntegrationCredentials = GoogleCredentials | OutlookCredentials | NotionCredentials;
+type ImapMailStoredCredentials = ReturnType<typeof imapMailSessionFields>;
+type IntegrationCredentials =
+  | GoogleCredentials
+  | OutlookCredentials
+  | NotionCredentials
+  | ImapMailStoredCredentials;
 
 const TABLE = "user_integrations";
 
@@ -50,11 +76,15 @@ function credentialsFromSession(
   if (provider === "notion" && session.notionToken && session.notionDbId) {
     return { notionToken: session.notionToken, notionDbId: session.notionDbId };
   }
+  if (isImapMailProviderId(provider)) {
+    const credentials = readImapMailCredentials(session, provider);
+    return credentials ? imapMailSessionFields(provider, credentials) : null;
+  }
   return null;
 }
 
 export function stripIntegrationCredentials(session: SessionData): SessionData {
-  const next = { ...session };
+  const next = IMAP_MAIL_PROVIDER_IDS.reduce(withoutImapMailCredentials, { ...session });
   delete next.googleToken;
   delete next.googleRefreshToken;
   delete next.googleTokenExpiry;
@@ -81,9 +111,9 @@ async function storeForUser(
   userId: string,
   provider: IntegrationProvider,
   credentials: IntegrationCredentials
-): Promise<boolean> {
+): Promise<IntegrationStoreStatus> {
   const admin = createAdminSupabaseClient();
-  if (!admin) return false;
+  if (!admin) return "unavailable";
   const { error } = await admin.from(TABLE).upsert(
     {
       user_id: userId,
@@ -94,18 +124,26 @@ async function storeForUser(
     { onConflict: "user_id,provider" }
   );
   if (error) {
-    console.error(`[integrationStore] ${provider} 저장 실패`, error.message);
-    return false;
+    console.error(`[integrationStore] ${provider} 저장 실패`, error.code, error.message);
+    // 테이블이 아직 없는 환경(SQL 미적용)만 쿠키 세션으로 대체할 수 있다
+    return error.code === "42P01" || error.code === "PGRST205" ? "unavailable" : "rejected";
   }
-  return true;
+  return "stored";
+}
+
+export async function storeIntegrationWithStatus(
+  provider: IntegrationProvider,
+  credentials: IntegrationCredentials
+): Promise<IntegrationStoreStatus> {
+  const userId = await authenticatedUserId();
+  return userId ? storeForUser(userId, provider, credentials) : "unavailable";
 }
 
 export async function storeIntegrationForCurrentUser(
   provider: IntegrationProvider,
   credentials: IntegrationCredentials
 ): Promise<boolean> {
-  const userId = await authenticatedUserId();
-  return userId ? storeForUser(userId, provider, credentials) : false;
+  return (await storeIntegrationWithStatus(provider, credentials)) === "stored";
 }
 
 export async function deleteIntegrationForCurrentUser(
@@ -165,10 +203,10 @@ export async function readSessionWithIntegrations(): Promise<SessionData | null>
 export async function migrateLegacyIntegrations(session: SessionData): Promise<boolean> {
   const userId = await authenticatedUserId();
   if (!userId) return false;
-  for (const provider of ["google", "outlook", "notion"] as const) {
+  for (const provider of INTEGRATION_PROVIDERS) {
     const credentials = credentialsFromSession(provider, session);
     if (!credentials) continue;
-    if (!(await storeForUser(userId, provider, credentials))) return false;
+    if ((await storeForUser(userId, provider, credentials)) !== "stored") return false;
   }
   return true;
 }
@@ -207,7 +245,7 @@ export async function listIntegrationsForCurrentUser(): Promise<
     .eq("user_id", userId);
   if (error) return [];
   return (data ?? []).flatMap((row) => {
-    if (!(["google", "outlook", "notion"] as string[]).includes(row.provider)) return [];
+    if (!(INTEGRATION_PROVIDERS as readonly string[]).includes(row.provider)) return [];
     const credentials = decryptIntegrationCredentials<IntegrationCredentials>(
       row.credentials_ciphertext
     );

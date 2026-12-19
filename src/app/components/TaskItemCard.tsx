@@ -77,6 +77,8 @@ export function TaskItemCard({
   const isExternal =
     item.source === "outlook" ||
     item.source === "gmail" ||
+    item.source === "naver" ||
+    item.source === "kakao" ||
     item.source === "gcalendar" ||
     item.source === "gdrive" ||
     item.source === "notion" ||
@@ -162,7 +164,10 @@ export function TaskItemCard({
         </div>
 
         <div className={styles.taskSecondaryActions}>
-          {(item.source === "outlook" || item.source === "gmail") && (
+          {(item.source === "outlook" ||
+            item.source === "gmail" ||
+            item.source === "naver" ||
+            item.source === "kakao") && (
             <button
               type="button"
               className={styles.btnAction}

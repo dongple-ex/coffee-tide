@@ -38,6 +38,7 @@ import { isCompletedToday, isWorkflowTask } from "@/lib/data/itemTypes";
 import { getBaristaStory } from "@/lib/ai/baristaStory";
 import { recordBaristaStoryCompletion } from "@/lib/ai/baristaStoryStorage";
 import { ACTION_LABEL, ERROR_SOURCE_LABELS, FIELD_LABEL } from "@/lib/labels";
+import { IMAP_MAIL_PROVIDERS, ImapMailProviderId } from "@/lib/mail/imapMailProviders";
 import {
   isWithinCollectWindow,
   normalizeViewWindow,
@@ -3402,6 +3403,28 @@ export default function Home() {
     return true;
   }
 
+  /** @returns 성공 여부 — 호출부(MailAccountCard)가 입력값 초기화를 결정한다 */
+  async function connectMail(
+    provider: ImapMailProviderId,
+    email: string,
+    password: string
+  ): Promise<boolean> {
+    const label = IMAP_MAIL_PROVIDERS[provider].label;
+    const res = await fetch(`/api/auth/mail/${provider}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "connect", email, password }),
+    });
+    const json = (await res.json().catch(() => ({}))) as { error?: string };
+    if (!res.ok) {
+      showToast(json.error ?? `앗, ${label} 연결이 잘 안 됐어요. 잠시 후 다시 시도해 주세요.`);
+      return false;
+    }
+    showToast(`${label} 연결 완료! 받은 메일을 챙겨올게요.`);
+    void fetchMails(true);
+    return true;
+  }
+
   async function addLocalDocFolder(path: string): Promise<boolean> {
     if (!path.trim()) {
       showToast("폴더 경로를 알려주세요");
@@ -4706,6 +4729,7 @@ export default function Home() {
           onDisconnect={(route, method) => void disconnect(route, method as "POST" | "DELETE" | undefined)}
           onConnectPath={(route, path) => void connectPath(route, path)}
           onConnectNotion={connectNotion}
+          onConnectMail={connectMail}
           onAddLocalDocFolder={addLocalDocFolder}
           onRemoveLocalDocFolder={(path) => void removeLocalDocFolder(path)}
           onConnectBrowserFolder={(kind) => void connectBrowserFolder(kind)}

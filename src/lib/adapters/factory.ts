@@ -2,6 +2,8 @@
 
 import { SessionData } from "../auth/session";
 import { COLLECT_WINDOW_DAYS, COLLECT_WINDOW_MS } from "../collectWindow";
+import { IMAP_MAIL_PROVIDER_IDS } from "../mail/imapMailProviders";
+import { readImapMailCredentials } from "../mail/imapMailSession";
 import {
   MOCK_LLM_ITEMS,
   MOCK_MAILS,
@@ -12,6 +14,7 @@ import { UnifiedData } from "../types/unified";
 import { GmailAdapter } from "./gmail";
 import { GoogleCalendarAdapter } from "./googleCalendar";
 import { GoogleDriveAdapter } from "./googleDrive";
+import { ImapMailAdapter } from "./imapMail";
 import { LlmArtifactAdapter } from "./llmArtifact";
 import { LocalDocAdapter } from "./localDoc";
 import { NotionAdapter } from "./notion";
@@ -29,7 +32,10 @@ export function buildFetchers(
   session: SessionData,
   limit: number = 20
 ): Partial<
-  Record<"outlook" | "google" | "notion" | "obsidian" | "local_doc" | "llm", Fetcher>
+  Record<
+    "outlook" | "google" | "naver" | "kakao" | "notion" | "obsidian" | "local_doc" | "llm",
+    Fetcher
+  >
 > {
   const safeLimit = Math.min(Math.max(1, limit), 50);
   if (isMockMode()) {
@@ -39,6 +45,8 @@ export function buildFetchers(
         MOCK_MAILS.filter(
           (m) => m.source === "gmail" || m.source === "gcalendar" || m.source === "gdrive"
         ).slice(0, safeLimit),
+      naver: async () => MOCK_MAILS.filter((m) => m.source === "naver").slice(0, safeLimit),
+      kakao: async () => MOCK_MAILS.filter((m) => m.source === "kakao").slice(0, safeLimit),
       notion: async () => MOCK_NOTION_PAGES.slice(0, safeLimit),
       obsidian: async () => MOCK_OBSIDIAN_ITEMS.slice(0, safeLimit),
       llm: async () => MOCK_LLM_ITEMS.slice(0, safeLimit),
@@ -81,6 +89,13 @@ export function buildFetchers(
       return items.slice(0, safeLimit);
     };
   }
+  for (const provider of IMAP_MAIL_PROVIDER_IDS) {
+    const credentials = readImapMailCredentials(session, provider);
+    if (!credentials) continue;
+    const adapter = new ImapMailAdapter(provider, credentials);
+    fetchers[provider] = () =>
+      adapter.fetchRecent(safeLimit, new Date(Date.now() - COLLECT_WINDOW_MS));
+  }
   if (session.notionToken && session.notionDbId) {
     const adapter = new NotionAdapter(session.notionToken, session.notionDbId);
     fetchers.notion = () => adapter.fetchRecent(safeLimit);
@@ -106,6 +121,8 @@ export function connectionState(session: SessionData) {
     return {
       google: true,
       outlook: true,
+      naver: true,
+      kakao: true,
       notion: true,
       obsidian: true,
       local_doc: false,
@@ -113,11 +130,15 @@ export function connectionState(session: SessionData) {
       localDocPaths: [] as string[],
       googleEmail: "mock@gmail.com",
       outlookEmail: "mock@outlook.com",
+      naverEmail: "mock@naver.com",
+      kakaoEmail: "mock@kakao.com",
     };
   }
   return {
     google: Boolean(session.googleToken),
     outlook: Boolean(session.outlookToken),
+    naver: Boolean(readImapMailCredentials(session, "naver")),
+    kakao: Boolean(readImapMailCredentials(session, "kakao")),
     notion: Boolean(session.notionToken && session.notionDbId),
     obsidian: Boolean(session.obsidianVaultPath),
     local_doc: Boolean(session.localDocPaths?.length),
@@ -125,5 +146,7 @@ export function connectionState(session: SessionData) {
     localDocPaths: session.localDocPaths ?? [],
     googleEmail: session.googleEmail,
     outlookEmail: session.outlookEmail,
+    naverEmail: session.naverEmail,
+    kakaoEmail: session.kakaoEmail,
   };
 }
