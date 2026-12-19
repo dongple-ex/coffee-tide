@@ -13,7 +13,7 @@ const DISCONNECTED = {
   llm: false,
 } as ConnectionState;
 
-function render(connections: ConnectionState, outlookError?: string) {
+function render(connections: ConnectionState | null, outlookError?: string) {
   return renderToStaticMarkup(
     <ConnectionsSection
       connections={connections}
@@ -38,6 +38,14 @@ function render(connections: ConnectionState, outlookError?: string) {
     />
   );
 }
+
+it("연동 상태 대기 중에도 Telegram과 브라우저 폴더 안내를 제공한다", () => {
+  const html = render(null);
+  expect(html).toContain("Telegram");
+  expect(html).toContain("브라우저는 폴더");
+  expect(html).not.toContain("네이버 메일 앱 비밀번호");
+  expect(html).not.toContain('href="/api/auth/google/signin"');
+});
 
 it("샘플 모드를 두 메일 카드에 전달한다", () => {
   const html = render({ ...DISCONNECTED, mock: true, naver: true, kakao: true });

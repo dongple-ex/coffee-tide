@@ -1,19 +1,22 @@
 // IMAP 메일 어댑터 — 네이버·카카오 메일의 받은편지함을 읽기 전용으로 조회한다.
 // 접속 정보는 mail/imapMailProviders.ts 기준표에서만 가져오며 사용자가 서버 주소를 정할 수 없다.
 
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { ImapFlow } from "imapflow";
 import type { MessageStructureObject } from "imapflow";
 import { IMAP_MAIL_PROVIDERS, ImapMailProviderId, normalizeMailAddress } from "../mail/imapMailProviders";
+import type { SessionData } from "../auth/session";
 import { UnifiedData } from "../types/unified";
+import { fetchBodyBatch, hasEmptyTextPart, MAX_BODY_BYTES, MAX_CONTENT_CHARS, pickTextPart } from "./imapBodyBatch";
+import { cacheImapMail, readCachedImapMail, shareImapFetch } from "./imapMailCache";
 import { cleanHtmlContent, excerpt } from "./textUtils";
 
 const CONNECT_TIMEOUT_MS = 8_000;
 const SOCKET_TIMEOUT_MS = 15_000;
 /** 접속부터 수집 종료까지 허용하는 전체 시간 — 넘으면 연결을 끊어 /api/mails 응답을 붙잡지 않는다 */
 const SESSION_DEADLINE_MS = 20_000;
-const MAX_BODY_BYTES = 32 * 1024;
-const MAX_CONTENT_CHARS = 4_000;
+
+export { pickTextPart };
 
 /** 아이디·앱 비밀번호가 거절됐거나 메일 서비스에서 IMAP 사용이 꺼져 있을 때 */
 export class ImapAuthError extends Error {
@@ -61,34 +64,6 @@ function isAuthenticationFailure(error: unknown): boolean {
   );
 }
 
-interface TextPart {
-  part: string;
-  html: boolean;
-}
-
-/** 본문으로 쓸 파트를 고른다 — 첨부가 아닌 text/plain을 먼저, 없으면 text/html */
-export function pickTextPart(structure: MessageStructureObject | undefined): TextPart | null {
-  if (!structure) return null;
-  let plain: TextPart | null = null;
-  let html: TextPart | null = null;
-  const visit = (node: MessageStructureObject) => {
-    if (node.disposition?.toLowerCase() === "attachment" || node.type.toLowerCase() === "message/rfc822") {
-      return;
-    }
-    if (node.childNodes?.length) {
-      node.childNodes.forEach(visit);
-      return;
-    }
-    const type = node.type.toLowerCase();
-    // 단일 파트 메일은 루트 노드에 part 번호가 없고 본문은 "1"로 내려받는다
-    const part = node.part || "1";
-    if (type === "text/plain" && !plain) plain = { part, html: false };
-    if (type === "text/html" && !html) html = { part, html: true };
-  };
-  visit(structure);
-  return plain ?? html;
-}
-
 function toIso(value: Date | string | undefined): string | null {
   if (!value) return null;
   const time = value instanceof Date ? value.getTime() : Date.parse(value);
@@ -96,11 +71,19 @@ function toIso(value: Date | string | undefined): string | null {
 }
 
 export class ImapMailAdapter {
+  private cacheScope?: string;
+
   constructor(
     private provider: ImapMailProviderId,
     private credentials: { user: string; password: string },
     private createClient: ImapClientFactory = createImapFlowClient
   ) {}
+
+  useSessionCache({ userEmail, createdAt }: Pick<SessionData, "userEmail" | "createdAt">) {
+    this.cacheScope = userEmail && createdAt
+      ? createHash("sha256").update(JSON.stringify([userEmail, createdAt])).digest("base64url")
+      : undefined;
+  }
 
   private async withClient<T>(
     verifyOnly: boolean,
@@ -152,6 +135,7 @@ export class ImapMailAdapter {
       throw new Error(address.error);
     }
     const accountId = createHash("sha256").update(address.email).digest("hex").slice(0, 32);
+    const scope = this.cacheScope ??= randomUUID();
     return this.withClient(false, async (client) => {
       const mailbox = await client.mailboxOpen("INBOX", { readOnly: true });
       const uids = await client.search({ since }, { uid: true });
@@ -163,56 +147,106 @@ export class ImapMailAdapter {
       }
 
       const targets = [...uids].sort((a, b) => b - a).slice(0, limit);
-      const messages = await client.fetchAll(
-        targets,
-        { uid: true, envelope: true, bodyStructure: true, internalDate: true },
-        { uid: true }
-      );
-      messages.sort((a, b) => b.uid - a.uid);
-
-      const preset = IMAP_MAIL_PROVIDERS[this.provider];
-      const items: UnifiedData[] = [];
-      for (const message of messages) {
-        const sender = message.envelope?.from?.[0];
-        items.push({
-          id: `${this.provider}-${accountId}-${mailbox.uidValidity}-${message.uid}`,
-          source: this.provider,
-          title: message.envelope?.subject?.trim() || "(제목 없음)",
-          content: await this.readBody(client, message.uid, message.bodyStructure),
-          created_at:
-            toIso(message.internalDate) ??
-            toIso(message.envelope?.date) ??
-            new Date().toISOString(),
-          author: {
-            name: sender?.name?.trim() || sender?.address || "알 수 없음",
-            email: sender?.address || undefined,
-          },
-          url: preset.webUrl,
-          status: "pending",
-        });
+      const idPrefix = `${this.provider}-${accountId}-${mailbox.uidValidity}-`;
+      const cacheable = mailbox.uidValidity > 0n;
+      const load = () => this.loadMessages(client, targets, scope, idPrefix, cacheable);
+      if (!cacheable) {
+        return load();
       }
-      return items;
+      return shareImapFetch(scope + idPrefix + targets.join(","), load, SESSION_DEADLINE_MS);
     });
+  }
+
+  private async loadMessages(
+    client: ImapClient,
+    targets: number[],
+    scope: string,
+    idPrefix: string,
+    cacheable: boolean
+  ): Promise<UnifiedData[]> {
+    const items = new Map<number, UnifiedData>();
+    const missing = new Set<number>();
+    for (const uid of targets) {
+      const cached = cacheable ? readCachedImapMail(scope + idPrefix + uid) : undefined;
+      if (cached) {
+        items.set(uid, cached);
+      } else {
+        missing.add(uid);
+      }
+    }
+    const messages = missing.size ? await client.fetchAll(
+      [...missing],
+      { uid: true, envelope: true, bodyStructure: true, internalDate: true },
+      { uid: true }
+    ) : [];
+    const rows = new Map<number, (typeof messages)[number]>();
+    for (const message of messages) {
+      if (!missing.has(message.uid) || !(message.envelope || message.bodyStructure || message.internalDate)) {
+        continue;
+      }
+      const previous = rows.get(message.uid);
+      rows.set(message.uid, previous ? {
+        ...previous,
+        envelope: message.envelope ?? previous.envelope,
+        bodyStructure: message.bodyStructure ?? previous.bodyStructure,
+        internalDate: message.internalDate ?? previous.internalDate,
+      } : message);
+    }
+    const requested = [...rows.values()];
+    const batched = await fetchBodyBatch(client, requested);
+    const preset = IMAP_MAIL_PROVIDERS[this.provider];
+    for (const message of requested) {
+      const sender = message.envelope?.from?.[0];
+      const content = batched.get(message.uid) ?? await this.readBody(client, message.uid, message.bodyStructure);
+      const item: UnifiedData = {
+        id: idPrefix + message.uid,
+        source: this.provider,
+        title: message.envelope?.subject?.trim() || "(제목 없음)",
+        content: content ?? "",
+        created_at:
+          toIso(message.internalDate) ??
+          toIso(message.envelope?.date) ??
+          new Date().toISOString(),
+        author: {
+          name: sender?.name?.trim() || sender?.address || "알 수 없음",
+          email: sender?.address || undefined,
+        },
+        url: preset.webUrl,
+        status: "pending",
+      };
+      items.set(message.uid, item);
+      if (cacheable && content !== null && message.envelope) {
+        cacheImapMail(scope + item.id, item);
+      }
+    }
+    return targets.flatMap(uid => items.get(uid) ?? []);
   }
 
   private async readBody(
     client: ImapClient,
     uid: number,
     structure: MessageStructureObject | undefined
-  ): Promise<string> {
+  ): Promise<string | null> {
     const target = pickTextPart(structure);
-    if (!target) return "";
+    if (!target) {
+      return structure ? "" : null;
+    }
     try {
       const download = await client.download(String(uid), target.part, {
         uid: true,
         maxBytes: MAX_BODY_BYTES,
       });
-      if (!download.content) return "";
+      if (!download.content) {
+        return null;
+      }
       const chunks: Buffer[] = [];
       for await (const chunk of download.content) {
         chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
       }
       const text = Buffer.concat(chunks).toString("utf8");
+      if (!text) {
+        return hasEmptyTextPart(structure) ? "" : null;
+      }
       return excerpt(cleanHtmlContent(text, target.html ? "html" : "text"), MAX_CONTENT_CHARS);
     } catch (error) {
       // 연결이 끊긴 경우에는 남은 메일도 읽을 수 없으므로 수집 전체를 실패로 돌린다
@@ -221,7 +255,7 @@ export class ImapMailAdapter {
         `[coffeeTide] ${this.provider} 메일 본문을 읽지 못해 제목만 가져옵니다 (uid ${uid})`,
         error instanceof Error ? error.message : error
       );
-      return "";
+      return null;
     }
   }
 }

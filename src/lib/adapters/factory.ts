@@ -93,6 +93,7 @@ export function buildFetchers(
     const credentials = readImapMailCredentials(session, provider);
     if (!credentials) continue;
     const adapter = new ImapMailAdapter(provider, credentials);
+    adapter.useSessionCache(session);
     fetchers[provider] = () =>
       adapter.fetchRecent(safeLimit, new Date(Date.now() - COLLECT_WINDOW_MS));
   }

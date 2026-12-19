@@ -51,7 +51,12 @@ const MESSAGES: FakeMessage[] = [
   },
 ];
 
-function startFakeImapServer(commands: string[]) {
+interface FakeMailbox {
+  uidValidity: number;
+  messages: FakeMessage[];
+}
+
+function startFakeImapServer(commands: string[], mailbox: FakeMailbox) {
   const sockets = new Set<net.Socket>();
   const server = net.createServer((socket) => {
     sockets.add(socket);
@@ -93,18 +98,18 @@ function startFakeImapServer(commands: string[]) {
           pendingAuthTag = tag;
           send("+ ");
         } else if (upper.startsWith("EXAMINE") || upper.startsWith("SELECT")) {
-          send(`* ${MESSAGES.length} EXISTS`);
-          send("* OK [UIDVALIDITY 777] UIDs valid");
-          send("* OK [UIDNEXT 12] next");
+          send(`* ${mailbox.messages.length} EXISTS`);
+          send(`* OK [UIDVALIDITY ${mailbox.uidValidity}] UIDs valid`);
+          send(`* OK [UIDNEXT ${(mailbox.messages.at(-1)?.uid ?? 0) + 1}] next`);
           send(`${tag} OK [READ-ONLY] done`);
         } else if (upper.startsWith("UID SEARCH")) {
-          send(`* SEARCH ${MESSAGES.map((m) => m.uid).join(" ")}`);
+          send(`* SEARCH ${mailbox.messages.map((m) => m.uid).join(" ")}`);
           send(`${tag} OK done`);
         } else if (upper.startsWith("UID FETCH")) {
           const [, , range, ...queryParts] = command.split(" ");
           const query = queryParts.join(" ");
           const uids = range.split(",").map(Number);
-          MESSAGES.forEach((message, index) => {
+          mailbox.messages.forEach((message, index) => {
             if (!uids.includes(message.uid)) return;
             const items = [`UID ${message.uid}`];
             if (/INTERNALDATE/i.test(query)) items.push(`INTERNALDATE "${message.internalDate}"`);
@@ -151,12 +156,14 @@ function startFakeImapServer(commands: string[]) {
 
 describe("ImapMailAdapter (가짜 IMAP 서버)", () => {
   let commands: string[];
+  let mailbox: FakeMailbox;
   let fake: Awaited<ReturnType<typeof startFakeImapServer>>;
   let factory: (options: ImapConnectOptions) => ImapFlow;
 
   beforeEach(async () => {
     commands = [];
-    fake = await startFakeImapServer(commands);
+    mailbox = { uidValidity: 777, messages: [...MESSAGES] };
+    fake = await startFakeImapServer(commands, mailbox);
     factory = ({ user, password, verifyOnly }) =>
       new ImapFlow({
         host: "127.0.0.1",
@@ -205,6 +212,99 @@ describe("ImapMailAdapter (가짜 IMAP 서버)", () => {
     expect(commands).toContain("UID SEARCH SINCE 05-Dec-2026");
     expect(commands.some((c) => /STORE|APPEND|EXPUNGE|DELETE/i.test(c))).toBe(false);
     expect(commands.at(-1)).toBe("LOGOUT");
+  });
+
+  it("다시 조회할 때 인증과 읽기 전용 검색을 거치고 이전 본문은 재사용한다", async () => {
+    const adapter = new ImapMailAdapter("naver", { user: "barista", password: PASSWORD }, factory);
+    const since = new Date("2026-12-05T00:00:00Z");
+    const first = await adapter.fetchRecent(20, since);
+    const expected = structuredClone(first);
+    first[0].content = "changed";
+    first[0].author.name = "changed";
+    commands.length = 0;
+
+    expect(await adapter.fetchRecent(20, since)).toEqual(expected);
+    expect(commands).toContain("AUTHENTICATE PLAIN");
+    expect(commands).toContain("EXAMINE INBOX");
+    expect(commands).toContain("UID SEARCH SINCE 05-Dec-2026");
+    expect(commands.filter(c => c.startsWith("UID FETCH"))).toEqual([]);
+  });
+
+  it("새 메일과 건수 제한에 따라 추가된 메일만 내려받고 삭제된 메일은 빼고 반환한다", async () => {
+    const adapter = new ImapMailAdapter("kakao", { user: "barista", password: PASSWORD }, factory);
+    const since = new Date("2026-12-05T00:00:00Z");
+    const [first] = await adapter.fetchRecent(1, since);
+    commands.length = 0;
+    const expanded = await adapter.fetchRecent(2, since);
+    expect(expanded).toEqual([first, expect.objectContaining({ title: "Plain subject" })]);
+    expect(commands.filter(c => c.startsWith("UID FETCH"))).toSatisfy(
+      (requests: string[]) => requests.length > 0 && requests.every(c => c.startsWith("UID FETCH 10 "))
+    );
+
+    commands.length = 0;
+    mailbox.messages = [MESSAGES[1], { ...MESSAGES[0], uid: 12 }];
+    const updated = await adapter.fetchRecent(2, since);
+    expect(updated.map(m => m.id)).toEqual([expect.stringMatching(/-777-12$/), first.id]);
+    expect(commands.filter(c => c.startsWith("UID FETCH"))).toSatisfy(
+      (requests: string[]) => requests.length > 0 && requests.every(c => c.startsWith("UID FETCH 12 "))
+    );
+  });
+
+  it("동시에 같은 받은편지함을 조회하면 각각 인증하고 본문은 한 번만 가져온다", async () => {
+    const session = { userEmail: "parallel@example.invalid", createdAt: new Date().toISOString() };
+    const adapter = new ImapMailAdapter("naver", { user: "barista", password: PASSWORD }, factory);
+    adapter.useSessionCache(session);
+    const [first, second] = await Promise.all([adapter.fetchRecent(2, new Date()), adapter.fetchRecent(2, new Date())]);
+    expect(first).toHaveLength(2);
+    expect(first).toEqual(second);
+    expect(first[0]).not.toBe(second[0]);
+    expect(commands.filter(c => c === "AUTHENTICATE PLAIN")).toHaveLength(2);
+    expect(commands.filter(c => c.startsWith("UID SEARCH"))).toHaveLength(2);
+    expect(commands.filter(c => c.includes("BODY.PEEK"))).toHaveLength(2);
+  });
+
+  it("세션·서비스·메일 계정·UIDVALIDITY가 같고 재인증이 성공할 때만 다른 요청의 결과를 재사용한다", async () => {
+    const owner = { userEmail: "user@example.invalid", createdAt: "2026-12-19T00:00:00Z" };
+    const load = (session = owner, user = "barista", provider: "naver" | "kakao" = "naver", password = PASSWORD) => {
+      commands.length = 0;
+      const adapter = new ImapMailAdapter(provider, { user, password }, factory);
+      adapter.useSessionCache(session);
+      return adapter.fetchRecent(1, new Date());
+    };
+    const downloads = () => commands.filter(c => c.includes("BODY.PEEK"));
+    const first = await load();
+    expect(downloads()).toHaveLength(1);
+    expect(await load()).toEqual(first);
+    expect(downloads()).toHaveLength(0);
+    await expect(load(owner, "barista", "naver", crypto.randomUUID())).rejects.toBeInstanceOf(ImapAuthError);
+    await load({ ...owner, userEmail: "other@example.invalid" });
+    expect(downloads()).toHaveLength(1);
+    await load({ ...owner, createdAt: "2026-12-19T00:01:00Z" });
+    expect(downloads()).toHaveLength(1);
+    await load(owner, "other");
+    expect(downloads()).toHaveLength(1);
+    await load(owner, "barista", "kakao");
+    expect(downloads()).toHaveLength(1);
+    mailbox.uidValidity++;
+    await load();
+    expect(downloads()).toHaveLength(1);
+  });
+
+  it.each(["missing", "error"])("본문이 누락되거나 실패한 경우(%s) 다음 요청에서 다시 가져온다", async outcome => {
+    const credentials = { user: "barista", password: PASSWORD };
+    const client = factory({ provider: "naver", ...credentials });
+    const download = vi.spyOn(client, "download");
+    if (outcome === "missing") {
+      download.mockResolvedValueOnce({});
+    } else {
+      download.mockRejectedValueOnce(new Error("body unavailable"));
+    }
+    const createClient = vi.fn(factory).mockReturnValueOnce(client);
+    const adapter = new ImapMailAdapter("naver", credentials, createClient);
+    const [partial] = await adapter.fetchRecent(1, new Date());
+    expect(partial.content).toBe("");
+    const [retried] = await adapter.fetchRecent(1, new Date());
+    expect(retried.content).toBe("안녕하세요");
   });
 
   it("limit보다 많은 메일이 있으면 최신 메일만 가져온다", async () => {

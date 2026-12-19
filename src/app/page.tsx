@@ -409,6 +409,7 @@ export default function Home() {
   } = usePushSubscription({ phase, userScope, showToast });
 
   const [serverMails, setServerMails] = useState<UnifiedData[]>([]);
+  const [mailLoaded, setMailLoaded] = useState(false);
   const [connections, setConnections] = useState<ConnectionState | null>(null);
   const [errors, setErrors] = useState<MailsResponse["errors"]>();
   const [aiError, setAiError] = useState(false);
@@ -1612,11 +1613,24 @@ export default function Home() {
   const mailRequestIdRef = useRef(0);
   const mailChangeRef = useRef(0);
   const lastDiagnosedMailRequestRef = useRef(0);
-  const fetchMails = useCallback(async (silent = false, limitOverride?: number): Promise<MailsResponse | null> => {
+  const mailLimitRef = useRef(fetchLimit);
+  const pendingMailRef = useRef<{
+    limit: number;
+    generation: number;
+    controller: AbortController;
+    result: Promise<MailsResponse | null>;
+  } | null>(null);
+
+  const stopMailSync = useCallback(() => {
+    mailRequestIdRef.current++;
+    pendingMailRef.current?.controller.abort();
+    pendingMailRef.current = null;
+  }, []);
+
+  const collectMails = useCallback(async (silent: boolean, limit: number, signal: AbortSignal): Promise<MailsResponse | null> => {
     const requestId = ++mailRequestIdRef.current;
     try {
-      const limitToUse = limitOverride ?? fetchLimit;
-      const res = await fetch(`/api/mails?limit=${limitToUse}`);
+      const res = await fetch(`/api/mails?limit=${limit}`, { signal });
       if (requestId !== mailRequestIdRef.current) {
         return null;
       }
@@ -1636,21 +1650,26 @@ export default function Home() {
         return null;
       }
       setServerMails(data.mails);
+      setMailLoaded(true);
       if (requestId > lastDiagnosedMailRequestRef.current) {
         setConnections(data.connections);
         setErrors(data.errors);
+      } else if (data.connections?.mock) {
+        setConnections((previous) => ({ ...(previous ?? data.connections), mock: true }));
       }
       setAiError(Boolean(data.ai_error));
       setSessionExpired(false);
       setFetchFailed(false);
-      setPhase("ready");
 
       // D3: dismissed 배열을 현재 존재하는 외부 id로만 정리 (로컬 항목은 dismiss 대상이 아님,
       // 브라우저 폴더 항목(bfs-)은 scanBrowser에서 별도 정리)
       const validIds = new Set(data.mails.map((m) => m.id));
       setDismissed((prev) => {
         const next = prev.filter((id) => validIds.has(id) || id.startsWith(BROWSER_ID_PREFIX) || /^(naver|kakao)-\d+-\d+$/.test(id));
-        if (next.length !== prev.length) saveLS(LS_DISMISSED, next);
+        if (next.length === prev.length) {
+          return prev;
+        }
+        saveLS(LS_DISMISSED, next);
         return next;
       });
       return data;
@@ -1664,19 +1683,87 @@ export default function Home() {
       setPhase((p) => (p === "loading" ? "ready" : p));
       return null;
     }
-  }, [fetchLimit]);
+  }, []);
+
+  const fetchMails = useCallback((silent = false, limit = mailLimitRef.current) => {
+    const pending = pendingMailRef.current;
+    const generation = mailChangeRef.current;
+    if (silent && pending && pending.limit === limit && pending.generation === generation) {
+      return pending.result;
+    }
+    pending?.controller.abort();
+    const controller = new AbortController();
+    const result = collectMails(silent, limit, controller.signal).finally(() => {
+      if (pendingMailRef.current?.controller === controller) {
+        pendingMailRef.current = null;
+      }
+    });
+    pendingMailRef.current = { limit, generation, controller, result };
+    return result;
+  }, [collectMails]);
+
+  const enterDashboard = useCallback(() => {
+    stopMailSync();
+    mailChangeRef.current++;
+    setServerMails([]);
+    setMailLoaded(false);
+    setConnections(null);
+    setErrors(undefined);
+    setSessionExpired(false);
+    setFetchFailed(false);
+    setAiError(false);
+    setPhase("ready");
+    void fetchMails(true);
+  }, [fetchMails, stopMailSync]);
 
   useEffect(() => {
     let active = true;
+    let owner: string | null | undefined;
+    const startup = new AbortController();
+    const start = async (signedIn: boolean) => {
+      if (!active || startup.signal.aborted) {
+        return;
+      }
+      try {
+        const response = await fetch("/api/auth/bootstrap", {
+          method: signedIn ? "POST" : "GET",
+          cache: "no-store",
+          signal: startup.signal,
+        });
+        if (!active || startup.signal.aborted) {
+          return;
+        }
+        if (response.ok) {
+          enterDashboard();
+          return;
+        }
+        owner = undefined;
+        if (response.status !== 401) {
+          setAuthError("로그인 상태를 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.");
+        }
+      } catch {
+        if (!active || startup.signal.aborted) {
+          return;
+        }
+        owner = undefined;
+        setAuthError("서버에 연결하지 못했습니다. 네트워크를 확인한 후 다시 시도해 주세요.");
+      }
+      setPhase("landing");
+    };
     try {
       const supabase = createBrowserSupabaseClient();
-      void supabase.auth.getUser().then(async ({ data }) => {
-        if (!active) return;
-        setAuthUserEmail(data.user?.email);
-        if (data.user) {
-          await fetch("/api/auth/bootstrap", { method: "POST" }).catch(() => null);
-          if (active) void fetchMails(true);
+      void supabase.auth.getUser().then(({ data }) => {
+        if (!active || startup.signal.aborted) {
+          return;
         }
+        if (owner !== undefined && owner !== (data.user?.id ?? null)) {
+          startup.abort();
+          setPhase("landing");
+          return;
+        }
+        owner = data.user?.id ?? null;
+        setAuthUserEmail(data.user?.email);
+        void start(Boolean(data.user));
         const searchParams = new URLSearchParams(window.location.search);
         const authErrorCode = searchParams.get("authError");
         if (authErrorCode) {
@@ -1710,35 +1797,63 @@ export default function Home() {
             // URL 교체 실패 무시
           }
         }
-      });
-      const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
-        if (active) setAuthUserEmail(session?.user.email);
+      }, () => start(false));
+      const { data: listener } = supabase.auth.onAuthStateChange((event, session) => {
+        if (!active || event === "INITIAL_SESSION") {
+          return;
+        }
+        const nextOwner = session?.user.id;
+        if (event === "SIGNED_OUT" || (owner !== undefined && nextOwner !== owner)) {
+          startup.abort();
+          stopMailSync();
+          mailChangeRef.current++;
+          setMailLoaded(false);
+          setServerMails([]);
+          setConnections(null);
+          setErrors(undefined);
+          setShowConn(false);
+          setAuthBusy(false);
+          setPhase("landing");
+        }
+        owner = nextOwner;
+        setAuthUserEmail(session?.user.email);
       });
 
       return () => {
         active = false;
+        startup.abort();
+        stopMailSync();
         listener.subscription.unsubscribe();
       };
     } catch {
       queueMicrotask(() => {
-        if (active) setAuthError("Supabase 인증 환경변수가 설정되지 않았습니다.");
+        if (active) {
+          setAuthError("Supabase 인증 환경변수가 설정되지 않았습니다.");
+          void start(false);
+        }
       });
       return () => {
         active = false;
+        startup.abort();
+        stopMailSync();
       };
     }
-  }, [fetchMails]);
+  }, [enterDashboard, stopMailSync]);
 
   const finishGoogleIdSignIn = useCallback(async (email: string) => {
+    const generation = mailChangeRef.current;
     const bootstrap = await fetch("/api/auth/bootstrap", { method: "POST" });
+    if (generation !== mailChangeRef.current) {
+      return;
+    }
     if (!bootstrap.ok) {
       const detail = (await bootstrap.json().catch(() => ({}))) as { error?: string };
       throw new Error(detail.error ?? "CoffeeTide 로그인 세션을 만들지 못했습니다.");
     }
     setAuthUserEmail(email);
-    await fetchMails(false);
+    enterDashboard();
     setAuthBusy(false);
-  }, [fetchMails]);
+  }, [enterDashboard]);
 
   // ── 브라우저 폴더 스캔 — 서버 /api/mails 파이프라인(수집→AI 분류→C1 캐시) 미러 ──
   const scanBrowser = useCallback(async () => {
@@ -1763,7 +1878,10 @@ export default function Home() {
       const ids = new Set(items.map((i) => i.id));
       setDismissed((prev) => {
         const next = prev.filter((id) => !id.startsWith(BROWSER_ID_PREFIX) || ids.has(id));
-        if (next.length !== prev.length) saveLS(LS_DISMISSED, next);
+        if (next.length === prev.length) {
+          return prev;
+        }
+        saveLS(LS_DISMISSED, next);
         return next;
       });
     }
@@ -1794,12 +1912,6 @@ export default function Home() {
       // 분류 실패해도 항목은 유지 (부분 실패 허용)
     }
   }, []);
-
-  // 첫 동기화 (localStorage 복원은 useState 지연 초기화로 처리).
-  // setState는 fetch 응답 콜백에서만 일어나는 정당한 mount-fetch 패턴.
-  useEffect(() => {
-    void fetchMails();
-  }, [fetchMails]);
 
   // 하이드레이션 응답 적용 시점에 최신 로컬 상태를 읽기 위한 스냅숏 — 이펙트를 상태에
   // 의존시키지 않으므로, 하이드레이션 진행 중 상태가 바뀌어도 요청이 재발사되지 않는다.
@@ -2368,7 +2480,9 @@ export default function Home() {
 
   // 웹 푸시 — 업무 스냅샷 동기화 (스케줄 발송의 데이터 소스, 2초 디바운스)
   useEffect(() => {
-    if (!pushEndpoint) return;
+    if (!pushEndpoint || phase !== "ready" || !mailLoaded || sessionExpired) {
+      return;
+    }
     const timer = setTimeout(() => {
       const items = buildMergedView(
         manualItems,
@@ -2388,7 +2502,7 @@ export default function Home() {
       });
     }, 2000);
     return () => clearTimeout(timer);
-  }, [manualItems, serverMails, browserItems, dismissed, rules, followupHours, viewWindow, pushEndpoint]);
+  }, [manualItems, serverMails, browserItems, dismissed, rules, followupHours, viewWindow, pushEndpoint, phase, mailLoaded, sessionExpired]);
 
   // 30초 폴링 — 백그라운드 탭에서는 중단, 복귀 시 즉시 갱신 (C2: 콜백 identity 안정화)
   useEffect(() => {
@@ -2749,6 +2863,7 @@ export default function Home() {
       signalTodoCompletion();
       showToast(json.message ?? "완료 도장 꾹 찍어뒀어요!");
       dismissItem(item.id);
+      mailChangeRef.current++;
       void fetchMails(true);
       return { ok: true, message: json.message ?? "완료 처리했습니다." };
     } catch (err) {
@@ -3397,6 +3512,7 @@ export default function Home() {
       return;
     }
     showToast("연결 완료! 이제 여기 소식도 챙겨올게요.");
+    mailChangeRef.current++;
     void fetchMails(true);
   }
 
@@ -3433,6 +3549,7 @@ export default function Home() {
       return false;
     }
     showToast("Notion 연결 완료! 태스크 모시러 갑니다.");
+    mailChangeRef.current++;
     void fetchMails(true);
     return true;
   }
@@ -3476,6 +3593,7 @@ export default function Home() {
       return false;
     }
     showToast("폴더 추가 완료! 이 폴더도 챙겨볼게요.");
+    mailChangeRef.current++;
     void fetchMails(true);
     return true;
   }
@@ -3487,6 +3605,7 @@ export default function Home() {
       body: JSON.stringify({ action: "disconnect", path }),
     });
     showToast("폴더 연결을 풀어뒀어요.");
+    mailChangeRef.current++;
     void fetchMails(true);
   }
 
@@ -3609,6 +3728,7 @@ export default function Home() {
     );
   }
 
+  const loadingMails = !mailLoaded && !fetchFailed && !sessionExpired;
   const isAnyConnected =
     (connections ? Object.values(connections).some((v) => v === true) : false) ||
     browserFolders.length > 0;
@@ -3738,6 +3858,11 @@ export default function Home() {
         </div>
       )}
 
+      {loadingMails && (
+        <div className={styles.connNote} role="status">
+          연동한 서비스의 소식을 가져오는 중입니다. 먼저 업무를 추가할 수 있어요.
+        </div>
+      )}
       {sessionExpired && (
         <div
           className={styles.errorBanner}
@@ -3748,7 +3873,10 @@ export default function Home() {
           <button
             className={styles.btn}
             style={{ padding: "2px 10px", fontSize: "0.76rem" }}
-            onClick={() => setPhase("landing")}
+            onClick={() => {
+              stopMailSync();
+              setPhase("landing");
+            }}
           >
             다시 입장하기
           </button>
@@ -4206,7 +4334,9 @@ export default function Home() {
               </span>
             </div>
             {!todoSectionCollapsed && (
-              todoItems.length === 0 ? (
+              loadingMails && todoItems.length === 0 ? (
+                <div className={styles.emptyState}>오늘의 업무를 확인하고 있어요.</div>
+              ) : todoItems.length === 0 ? (
                 <div className={styles.emptyState}>
                   {/* G2: 연동 전제가 아닌 입력 우선 안내 */}
                   <p style={{ margin: 0 }}>오늘은 아직 조용하네요.</p>
@@ -4214,7 +4344,7 @@ export default function Home() {
                     <b>위에서 업무를 추가하거나 메모를 붙여넣어
                     보세요.</b>
                   </p>
-                  {!isAnyConnected && (
+                  {connections && !isAnyConnected && (
                     <p style={{ margin: "4px 0 0" }}>
                       Outlook/Notion 연동은 나중에 해도 충분해요.
                     </p>
@@ -4341,7 +4471,9 @@ export default function Home() {
               </span>
             </div>
             {!restSectionCollapsed && (
-              restItems.length === 0 ? (
+              loadingMails && restItems.length === 0 ? (
+                <div className={styles.emptyState}>받은 항목을 확인하고 있어요.</div>
+              ) : restItems.length === 0 ? (
                 <div className={styles.emptyState}>
                   <p style={{ margin: 0 }}>참고용 소식이 모이는 자리예요.</p>
                   <p style={{ margin: "4px 0 0" }}>
@@ -4445,7 +4577,7 @@ export default function Home() {
                 >
                   AI <b>{canaryStatus?.supported && canaryStatus.status === "ready" ? "ON" : "OFF"}</b>
                 </button>
-                {!isAnyConnected && (
+                {connections && !isAnyConnected && (
                   <button
                     type="button"
                     className={styles.unlinkedChip}
@@ -4607,12 +4739,21 @@ export default function Home() {
           connPanelRef={connPanelRef}
           onClose={() => setShowConn(false)}
           onSignout={async () => {
-            clearYouTubeContinuitySession();
+            stopMailSync();
             try {
-              await fetch("/api/auth/signout", { method: "POST" });
-            } catch {}
+              const result = await fetch("/api/auth/signout", { method: "POST" });
+              if (!result.ok) {
+                throw new Error(`HTTP ${result.status}`);
+              }
+            } catch {
+              showToast("로그아웃을 확인하지 못했습니다. 다시 시도해 주세요.");
+              void fetchMails(true);
+              return;
+            }
+            clearYouTubeContinuitySession();
             mailChangeRef.current++;
-            mailRequestIdRef.current++;
+            stopMailSync();
+            setShowConn(false);
             setAuthUserEmail(undefined);
             cloudHydratedScopeRef.current = null;
             cloudHydrationStartedScopeRef.current = null;
@@ -4636,6 +4777,7 @@ export default function Home() {
           }}
           fetchLimit={fetchLimit}
           onChangeFetchLimit={(limit) => {
+            mailLimitRef.current = limit;
             setFetchLimit(limit);
             saveLS(LS_FETCH_LIMIT, limit);
             void fetchMails(true, limit);
@@ -4645,6 +4787,7 @@ export default function Home() {
             const response = await fetch("/api/account", { method: "DELETE" });
             const result = (await response.json().catch(() => ({}))) as { error?: string };
             if (!response.ok) throw new Error(result.error || "계정을 삭제하지 못했습니다.");
+            stopMailSync();
             await createBrowserSupabaseClient().auth.signOut({ scope: "local" }).catch(() => undefined);
             setAuthUserEmail(undefined);
             cloudHydratedScopeRef.current = null;
@@ -4757,6 +4900,7 @@ export default function Home() {
           }}
           onRetrySync={retrySync}
           connections={connections}
+          loadingMails={loadingMails}
           errors={errors}
           fsaSupported={fsaSupported}
           browserObsidian={browserObsidian}
