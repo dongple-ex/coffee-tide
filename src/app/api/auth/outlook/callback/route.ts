@@ -22,6 +22,23 @@ export async function GET(request: NextRequest) {
   const home = NextResponse.redirect(new URL("/", authOrigin));
   home.cookies.set(OAUTH_STATE_COOKIE, "", { path: "/", maxAge: 0 });
 
+  const providerError = searchParams.get("error");
+  if (providerError) {
+    const denied = providerError === "access_denied";
+    if (!denied) {
+      console.error(
+        "[coffeeTide] Outlook 인증 오류",
+        providerError,
+        searchParams.get("error_description") ?? ""
+      );
+    }
+    const errorResponse = NextResponse.redirect(
+      new URL(`/?error=${denied ? "outlook_denied" : "outlook_provider"}`, authOrigin)
+    );
+    errorResponse.cookies.set(OAUTH_STATE_COOKIE, "", { path: "/", maxAge: 0 });
+    return errorResponse;
+  }
+
   if (!code || !state || state !== savedState) {
     const errorResponse = NextResponse.redirect(new URL("/?error=outlook_auth", authOrigin));
     errorResponse.cookies.set(OAUTH_STATE_COOKIE, "", { path: "/", maxAge: 0 });

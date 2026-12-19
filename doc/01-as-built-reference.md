@@ -39,7 +39,7 @@ coffeeTide는 여러 채널의 업무 데이터를 하나의 대시보드로 통
   - Guest: `/api/auth/signin`이 **게스트 세션**(`guest@coffeetide.dongple.kr`)을 발급한다.
 - **서비스 연동**:
   - Google: `/api/auth/google/signin` → `/api/auth/google/callback` (scope: openid email + Gmail 읽기 + Calendar 일정 쓰기 + Drive 메타데이터/앱 파일, `access_type=offline&prompt=consent`)
-  - Outlook: `/api/auth/outlook` → `/api/auth/outlook/callback` (scope: User.Read, Mail.Read, Mail.ReadWrite, offline_access)
+  - Outlook: `/api/auth/outlook` → `/api/auth/outlook/callback` (scope: User.Read, Mail.Read, Mail.ReadWrite, offline_access). 서버 미설정·동의 취소·Microsoft 오류는 `/?error=outlook_*`로 돌아와 안내한다 ([`07-auth-redirect-configuration.md`](./07-auth-redirect-configuration.md) §4.3)
   - Notion(토큰+DB ID) / Obsidian·LLM(단일 폴더 경로): POST로 세션에 저장. 단일 경로형은 `makePathConnectionHandler` 공용 핸들러(`src/lib/auth/connectionRoutes.ts`).
   - 로컬 문서: **다중 폴더(최대 5개)** — `localDocPaths: string[]`, 전용 라우트에서 connect=추가/disconnect=개별·전체 해제.
 - **토큰 리프레시**: `/api/mails` 진입 시 만료 임박(60초) 선제 갱신 + 어댑터 401(`AuthExpiredError`) 시 1회 반응형 갱신·재시도. 재실패 시 `errors.{채널}="재연동이 필요합니다"` + `connections.{채널}=false` (백로그 A3 반영).
