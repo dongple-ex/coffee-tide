@@ -94,7 +94,7 @@ import { usePushSubscription } from "./hooks/usePushSubscription";
 import { HeaderControls, Theme } from "./components/HeaderControls";
 import { UiIcon } from "./components/UiIcon";
 import { QuickAddBar } from "./components/QuickAddBar";
-import CafeWait from "./components/cafeWait";
+import ChristmasLoading from "./components/ChristmasLoading";
 import { TaskItemCard } from "./components/TaskItemCard";
 import { CopilotComposer } from "./components/copilot/CopilotComposer";
 import { CopilotConversation } from "./components/copilot/CopilotConversation";
@@ -3680,13 +3680,7 @@ export default function Home() {
 
   // ── 렌더링 ─────────────────────────────────
   if (phase === "loading") {
-    return (
-      <main className={styles.landing}>
-        <div className={styles.landingCard}>
-          <IcedAmericano size={28} /> <CafeWait steps={dynamicLoadingSteps} interval={1100} />
-        </div>
-      </main>
-    );
+    return <ChristmasLoading steps={dynamicLoadingSteps} />;
   }
 
   if (phase === "landing") {

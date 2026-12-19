@@ -1,0 +1,160 @@
+.sky {
+  --gold: #ffcf7e;
+  position: relative;
+  isolation: isolate;
+  overflow: clip;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 100dvh;
+  padding: 4svh 16px 18svh;
+  background: radial-gradient(ellipse at 50% 58%, #183976, #081943 58%, #050e29);
+  color: #f3f6ff;
+  text-align: center;
+  text-shadow: 0 1px 5px #081943;
+  text-wrap: balance;
+  word-break: keep-all;
+  font-size: clamp(0.875rem, 1.8vw, 1rem);
+  font-weight: 500;
+}
+
+.sky::before {
+  content: "";
+  position: absolute;
+  z-index: -2;
+  inset: auto 0 0;
+  height: clamp(56svh, 40vw, 88svh);
+  background: url("./brand/christmas-village.webp") 31% bottom / max(100%, 140svh) 100% no-repeat;
+  mask-image: linear-gradient(transparent, black 65%);
+}
+
+.snow {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+}
+
+.snow::before,
+.snow::after {
+  --tile: 256px;
+  content: "";
+  position: absolute;
+  inset: calc(-1 * var(--tile)) 0 0;
+  background-image:
+    radial-gradient(circle at 7% 44%, #fff 1px, transparent 2px),
+    radial-gradient(circle at 27% 95%, #fffb 1px, transparent 2px),
+    radial-gradient(circle at 36% 16%, #fffc 1px, transparent 3px),
+    radial-gradient(circle at 57% 66%, #fff9 1px, transparent 2px),
+    radial-gradient(circle at 71% 35%, #fffc 0.5px, transparent 1.5px),
+    radial-gradient(circle at 88% 82%, #fff8 1.5px, transparent 4px),
+    radial-gradient(circle at 95% 5%, #fff 0.5px, transparent 1.5px);
+  background-size: 223px var(--tile), 341px var(--tile), 293px var(--tile),
+    181px var(--tile), 277px var(--tile), 407px var(--tile), 191px var(--tile);
+  opacity: 0.65;
+}
+
+.snow::after {
+  --tile: 137px;
+  background-position: 95px 20px;
+  opacity: 0.32;
+}
+
+.flight {
+  position: relative;
+  width: min(74vw, 52svh, 440px);
+  transform: rotate(-5deg);
+}
+
+.stars {
+  position: absolute;
+  width: 100%;
+  inset: 0;
+  overflow: visible;
+  color: var(--gold);
+  filter: drop-shadow(0 0 5px #ffaf36);
+}
+
+.sleigh {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.spark {
+  offset-rotate: 0deg;
+  fill: #fff8ec;
+  opacity: 0;
+}
+
+.wordmark {
+  margin: clamp(18px, 4svh, 40px) 0 10px;
+  font-size: clamp(1.5rem, min(8vw, 5svh), 2.625rem);
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: -0.035em;
+  color: #fff8ec;
+}
+
+.wordmark span {
+  color: var(--gold);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .flight {
+    animation: glide 3.2s ease-in-out infinite, lift 3.2s -0.8s ease-in-out infinite;
+  }
+
+  .twinkle {
+    animation: shimmer 1.8s ease-in-out infinite alternate;
+  }
+
+  .streak {
+    animation: stream 1.8s linear infinite;
+  }
+
+  .dust {
+    animation: stream 2.4s linear infinite;
+  }
+
+  .spark {
+    animation: drift 1.8s linear infinite;
+  }
+
+  .snow::before {
+    animation: snow 8s linear infinite;
+  }
+
+  .snow::after {
+    animation: snow 14s linear infinite;
+  }
+}
+
+@keyframes glide {
+  0%, 100% { translate: -2% 0; }
+  50% { translate: 2% 0; }
+}
+
+@keyframes lift {
+  0%, 100% { transform: translateY(2%) rotate(-4deg); }
+  50% { transform: translateY(-4%) rotate(-7deg); }
+}
+
+@keyframes shimmer {
+  to { opacity: 0.6; }
+}
+
+@keyframes stream {
+  to { stroke-dashoffset: -100; }
+}
+
+@keyframes drift {
+  0% { offset-distance: 0%; opacity: 0; }
+  18%, 60% { opacity: 1; }
+  100% { offset-distance: 100%; opacity: 0; }
+}
+
+@keyframes snow {
+  to { transform: translateY(var(--tile)); }
+}
