@@ -19,6 +19,7 @@ interface Props {
   /** 워크노트 패널은 목록 전체에서 하나만 열린다 */
   workNoteOpen: boolean;
   onToggleWorkNote: () => void;
+  onOpenWorkCanvas?: () => void;
   workNote: string;
   onChangeWorkNote: (note: string) => void;
 
@@ -50,6 +51,7 @@ export function TaskItemCard({
   onToggleContent,
   workNoteOpen,
   onToggleWorkNote,
+  onOpenWorkCanvas,
   workNote,
   onChangeWorkNote,
   subTasks,
@@ -214,6 +216,12 @@ export function TaskItemCard({
             <UiIcon name="pencil" size={13} />
             <span>메모</span>
           </button>
+          {onOpenWorkCanvas && (
+            <button type="button" className={styles.btnAction} onClick={onOpenWorkCanvas} aria-label={item.title + " 업무 캔버스 열기"}>
+              <UiIcon name="widgets" size={13} />
+              <span>캔버스</span>
+            </button>
+          )}
           {isExternal ? (
             <button
               type="button"

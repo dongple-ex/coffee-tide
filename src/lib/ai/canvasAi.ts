@@ -6,6 +6,7 @@ import type {
 } from "../canvas/types";
 import { checkChromeCanaryAiStatus, runChromeCanaryPrompt } from "./chromeCanaryAi";
 import { generateId } from "../ids";
+import { validDocument } from "../canvas/workCanvas";
 import { AiJobPendingError, requestAiJob } from "./jobs/client";
 import { searchLocalArchivedDocuments } from "../knowledge/archiveClient";
 
@@ -191,29 +192,69 @@ export async function transformCanvasContentClient(params: {
 /**
  * 캔버스 문서 로컬 저장소 유틸
  */
-export function saveCanvasDocsToLS(docs: CanvasDocument[], activeId?: string | null): void {
-  if (typeof window === "undefined") return;
-  try {
-    localStorage.setItem(LS_CANVAS_DOCS, JSON.stringify(docs));
-    if (activeId) {
-      localStorage.setItem(LS_ACTIVE_CANVAS_ID, activeId);
-    } else {
-      localStorage.removeItem(LS_ACTIVE_CANVAS_ID);
+interface CanvasDocCache {
+  docs: CanvasDocument[];
+  activeId: string | null;
+  error?: string;
+}
+
+function validCanvasDocs(value: unknown): value is CanvasDocument[] {
+  if (!Array.isArray(value)) { return false; }
+  const ids = new Set<string>();
+  for (const doc of value) {
+    if (!validDocument(doc) || ids.has(doc.id) ||
+        (doc.history !== undefined && (!Array.isArray(doc.history) ||
+          doc.history.some((entry: unknown) => typeof entry !== "string"))) ||
+        (doc.historyIndex !== undefined && !Number.isSafeInteger(doc.historyIndex))) {
+      return false;
     }
-  } catch (e) {
-    console.warn("[CanvasLS] Failed to save canvas documents:", e);
+    ids.add(doc.id);
+  }
+  return true;
+}
+
+function readCanvasCache(ownerScope: string | null): CanvasDocCache {
+  const empty = { docs: [], activeId: null };
+  if (typeof window === "undefined") { return empty; }
+  try {
+    const key = ownerScope === null ? LS_CANVAS_DOCS : `${LS_CANVAS_DOCS}:${ownerScope}`;
+    const raw = localStorage.getItem(key);
+    if (raw === null) { return empty; }
+    const parsed = JSON.parse(raw);
+    const docs = ownerScope === null ? parsed : parsed?.docs;
+    const activeId = ownerScope === null ? localStorage.getItem(LS_ACTIVE_CANVAS_ID) : parsed?.activeId;
+    if (!validCanvasDocs(docs)) {
+      return { ...empty, error: "캔버스 문서 형식을 확인할 수 없어 기존 저장본을 유지했습니다." };
+    }
+    return { docs, activeId: docs.some((doc) => doc.id === activeId) ? activeId : null };
+  } catch {
+    return { ...empty, error: "캔버스 문서를 읽지 못했습니다. 이 기기의 저장소와 접근 권한을 확인해 주세요." };
   }
 }
 
-export function loadCanvasDocsFromLS(): { docs: CanvasDocument[]; activeId: string | null } {
-  if (typeof window === "undefined") return { docs: [], activeId: null };
+export function loadLegacyCanvasDocsFromLS(): CanvasDocCache {
+  return readCanvasCache(null);
+}
+
+export function loadCanvasDocsFromLS(ownerScope = "guest"): CanvasDocCache {
+  return readCanvasCache(ownerScope);
+}
+
+export function saveCanvasDocsToLS(
+  docs: CanvasDocument[],
+  activeId?: string | null,
+  ownerScope = "guest"
+): boolean {
+  if (typeof window === "undefined" || !ownerScope.trim() || !validCanvasDocs(docs) ||
+      (activeId != null && !docs.some((doc) => doc.id === activeId)) || loadCanvasDocsFromLS(ownerScope).error) {
+    return false;
+  }
   try {
-    const raw = localStorage.getItem(LS_CANVAS_DOCS);
-    const activeId = localStorage.getItem(LS_ACTIVE_CANVAS_ID);
-    if (!raw) return { docs: [], activeId: null };
-    const docs = JSON.parse(raw) as CanvasDocument[];
-    return { docs, activeId };
+    const key = `${LS_CANVAS_DOCS}:${ownerScope}`;
+    const value = JSON.stringify({ docs, activeId: activeId ?? null });
+    localStorage.setItem(key, value);
+    return localStorage.getItem(key) === value;
   } catch {
-    return { docs: [], activeId: null };
+    return false;
   }
 }

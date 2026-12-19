@@ -25,49 +25,69 @@ export interface ArchiveSearchResponse {
   cloudAvailable: boolean;
 }
 
+type LocalArchive = KnowledgeArchiveDocument & {
+  archiveRetry?: { ownerId?: string; receipt: string };
+};
+
 export async function archiveCanvasDocument(
   document: CanvasDocument,
-  options: { saveToDrive?: boolean; ownerScope: string }
+  options: { saveToDrive?: boolean; ownerScope: string; ownerId?: string }
 ): Promise<ArchiveSaveResult> {
-  const previous = await getArchiveDocument(options.ownerScope, `archive:canvas:${document.id}`);
+  const previous: LocalArchive | null = await getArchiveDocument(options.ownerScope, `archive:canvas:${document.id}`);
   const archive = createCanvasArchive(document, previous?.version ?? 0);
-  if (previous?.contentHash === archive.document.contentHash) {
-    archive.document.version = previous.version;
+  const same = previous && previous.content === archive.document.content && previous.title === archive.document.title &&
+    previous.docType === archive.document.docType;
+  if (same) { archive.document.version = previous.version; }
+  const retry = same && previous.updatedAt === document.updatedAt && previous.archiveRetry?.ownerId === options.ownerId
+    ? previous.archiveRetry?.receipt : undefined;
+  if (!retry) {
+    await saveArchiveToIndexedDb(options.ownerScope, archive.document, archive.chunks);
   }
-  await saveArchiveToIndexedDb(options.ownerScope, archive.document, archive.chunks);
-
-  try {
-    const response = await fetch("/api/knowledge/archive", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ document: archive.document, saveToDrive: options.saveToDrive === true }),
-    });
-    if (response.ok) {
-      const payload = (await response.json()) as {
-        document?: KnowledgeArchiveDocument;
-        cloudStored?: boolean;
-        drive?: { status?: ArchiveSaveResult["driveStatus"] };
-      };
-      const savedDocument = payload.document?.id === archive.document.id
-        ? { ...payload.document, content: archive.document.content }
-        : archive.document;
-      await saveArchiveToIndexedDb(options.ownerScope, savedDocument, archive.chunks);
-      return {
-        archive: savedDocument,
-        locations: {
-          local: true,
-          cloud: payload.cloudStored === true,
-          drive: payload.drive?.status === "saved",
-        },
-        driveStatus: payload.drive?.status,
-      };
-    }
-  } catch {
-    // 오프라인 또는 비로그인 상태에서는 로컬 정본으로 계속 동작합니다.
-  }
-  return {
+  const localOnly: ArchiveSaveResult = {
     archive: archive.document,
     locations: { local: true, cloud: false, drive: false },
+  };
+  if (options.ownerId === "guest" || (!options.ownerId && options.ownerScope === "guest")) { return localOnly; }
+
+  let response: Response;
+  try {
+    response = await fetch("/api/knowledge/archive", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        document: archive.document, saveToDrive: options.saveToDrive === true, ownerId: options.ownerId, retryReceipt: retry,
+      }),
+    });
+  } catch {
+    return localOnly;
+  }
+  if (response.status === 409) {
+    const conflict = await response.json();
+    if (conflict.code === "INVALID_ARCHIVE_RETRY") {
+      await saveArchiveToIndexedDb(options.ownerScope, archive.document, archive.chunks);
+      throw new Error("이전 보관 기록을 확인할 수 없습니다. 저장 위치를 확인한 후 다시 시도해 주세요.");
+    }
+    throw new Error("계정이 변경되었습니다. 문서를 다시 열어 주세요.");
+  }
+  if (!response.ok) { return localOnly; }
+  const payload = (await response.json()) as {
+    document?: KnowledgeArchiveDocument;
+    cloudStored?: boolean;
+    drive?: { status?: ArchiveSaveResult["driveStatus"] };
+    retryReceipt?: string;
+  };
+  if (payload.document?.id !== archive.document.id || payload.document.content !== archive.document.content) {
+    throw new Error("보관 결과가 요청한 문서와 일치하지 않습니다.");
+  }
+  const saved: LocalArchive = { ...payload.document };
+  if (payload.retryReceipt) {
+    saved.archiveRetry = { ownerId: options.ownerId, receipt: payload.retryReceipt };
+  }
+  await saveArchiveToIndexedDb(options.ownerScope, saved, archive.chunks);
+  return {
+    archive: payload.document,
+    locations: { local: true, cloud: payload.cloudStored === true, drive: payload.drive?.status === "saved" },
+    driveStatus: payload.drive?.status,
   };
 }
 

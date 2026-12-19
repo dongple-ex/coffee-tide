@@ -168,3 +168,33 @@ describe("Phase 14-03: 항목 단위 동기화 및 병합/충돌 테스트", () 
     expect([...page1, ...page2]).toHaveLength(4);
   });
 });
+
+describe("업무 캔버스 게스트 분리", () => {
+  const task: WorkspaceItem = {
+    id: "task", source: "manual", title: "같은 제목", content: "", created_at: "2026-12-14T00:00:00Z",
+    author: { name: "User" }, url: "", version: 1, itemType: "task", privacyScope: "cloud_private",
+    aiPolicy: "cloud_allowed", updatedAt: "2026-12-14T00:00:00Z",
+  };
+
+  it("보드와 연결된 업무·참조는 게스트에 남기고 같은 이름의 계정 업무를 보존한다", () => {
+    const board: WorkspaceItem = {
+      ...task, id: "board", itemType: "note", sourceRef: task.id, aiPolicy: "disabled",
+      attributes: { workCanvas: { schema: 42, taskId: task.id, cards: [{ itemId: "source" }] } },
+    };
+    const account = { ...task, id: "board", content: "계정 자료" };
+    const plain = { ...task, id: "other", title: "일반 업무" };
+    const guest = [board, task, { ...task, id: "source" }, plain];
+    const result = mergeGuestAndCloudItems(guest, [account]);
+    expect(result.itemsToUpload).toEqual([plain]);
+    expect(result.conflicts).toHaveLength(0);
+    expect(result.mergedItems).toEqual([account, plain]);
+    expect(guest).toHaveLength(4);
+  });
+
+  it("손상된 보드의 상위 업무도 자동 업로드하지 않는다", () => {
+    const board = { ...task, id: "board", sourceRef: task.id, attributes: { workCanvas: null } };
+    const result = mergeGuestAndCloudItems([task, board], []);
+    expect(result.itemsToUpload).toEqual([]);
+    expect(result.mergedItems).toEqual([]);
+  });
+});

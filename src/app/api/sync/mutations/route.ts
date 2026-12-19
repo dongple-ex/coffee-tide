@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
+import { canChangeWorkDocument } from "@/lib/canvas/workAccess";
+import { boardFits, isWorkCanvasItem, readBoard } from "@/lib/canvas/workCanvas";
 import { requireSupabaseUser } from "@/lib/supabase/server";
 import { mapUnifiedItemFromDb, mapUnifiedItemToDbRow } from "@/lib/data/mappers";
 import type {
@@ -12,6 +14,9 @@ export async function POST(req: NextRequest) {
   const auth = await requireSupabaseUser();
   if (!auth.ok) return auth.response;
   const { supabase, user } = auth;
+  if (req.headers.has("x-ct-owner") && req.headers.get("x-ct-owner") !== user.id) {
+    return NextResponse.json({ error: "계정이 바뀌었습니다. 다시 로그인해 주세요." }, { status: 401 });
+  }
 
   let body: { mutations?: SyncMutation[] };
   try {
@@ -46,6 +51,13 @@ export async function POST(req: NextRequest) {
           status: "rejected",
           errorCode: "Invalid mutation payload",
         });
+        continue;
+      }
+
+      const isCanvas = payload && isWorkCanvasItem(payload);
+      const board = isCanvas ? readBoard(payload as WorkspaceItem) : null;
+      if (isCanvas && (!board || !boardFits(board) || payload.id !== itemId)) {
+        results.push({ mutationId, status: "rejected", errorCode: "Invalid work canvas" });
         continue;
       }
 
@@ -149,6 +161,22 @@ export async function POST(req: NextRequest) {
         const targetVersion = baseVersion !== undefined ? baseVersion : 1;
         const nowIso = new Date().toISOString();
 
+        if (board) {
+          const { data, error } = await supabase.from("unified_items").select("*")
+            .eq("user_id", user.id).eq("id", itemId).maybeSingle();
+          if (error || !data) {
+            results.push({ mutationId, status: "rejected", errorCode: "Board unavailable" });
+            continue;
+          }
+          const serverItem = mapUnifiedItemFromDb(data);
+          const existing = readBoard(serverItem);
+          if (!existing || serverItem.version !== targetVersion || existing.taskId !== board.taskId || existing.createdAt !== board.createdAt
+              || !await canChangeWorkDocument(supabase, user.id, itemId, existing, board)) {
+            results.push({ mutationId, status: "conflict", serverItem });
+            continue;
+          }
+        }
+
         // 5단계: 원자적 낙관적 잠금 업데이트 (version = baseVersion 조건 포함)
         const updatePayload: Record<string, unknown> = {
           version: targetVersion + 1,
@@ -184,13 +212,15 @@ export async function POST(req: NextRequest) {
         // 삭제 충돌에서 사용자가 '내 변경 유지'를 선택하면 동일 ID를 복원할 수 있습니다.
         updatePayload.deleted_at = null;
 
-        const { data: updatedRows, error: updateError } = await supabase
+        const update = supabase
           .from("unified_items")
           .update(updatePayload)
           .eq("user_id", user.id)
           .eq("id", itemId)
-          .eq("version", targetVersion)
-          .select("*");
+          .eq("version", targetVersion);
+        const { data: updatedRows, error: updateError } = await (board
+          ? update.is("deleted_at", null)
+          : update.is("attributes->workCanvas", null)).select("*");
 
         if (updateError) {
           results.push({

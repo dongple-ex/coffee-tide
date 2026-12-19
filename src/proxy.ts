@@ -92,6 +92,10 @@ export default async function proxy(request: NextRequest) {
 
   if ((!validSession || expired) && !hasSupabaseUser) {
     if (pathname.startsWith("/api/")) {
+      if (pathname.startsWith("/api/work-")) {
+        return NextResponse.json({ error: "로그인이 필요합니다.", code: "SESSION_CHANGED", retryable: false },
+          { status: 401, headers: { "Cache-Control": "private, no-store" } });
+      }
       return NextResponse.json({ error: "unauthorized" }, { status: 401 });
     }
     return NextResponse.redirect(new URL("/", request.url));

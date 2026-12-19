@@ -1,3 +1,4 @@
+import { isWorkCanvasItem } from "../canvas/workCanvas";
 import type { WorkspaceItem } from "../data/contracts";
 
 /**
@@ -5,7 +6,7 @@ import type { WorkspaceItem } from "../data/contracts";
  * local_only이거나 aiPolicy가 disabled 또는 local_only인 경우 false를 반환합니다.
  */
 export function canItemBeSentToCloudAi(item: WorkspaceItem): boolean {
-  if (item.deletedAt) return false;
+  if (item.deletedAt || isWorkCanvasItem(item)) { return false; }
   if (item.privacyScope === "local_only") return false;
   if (item.aiPolicy !== "cloud_allowed") return false;
   return true;
@@ -15,7 +16,7 @@ export function canItemBeSentToCloudAi(item: WorkspaceItem): boolean {
  * 항목이 로컬/클라우드 검색 인덱싱 대상이 될 수 있는지 검사합니다.
  */
 export function canItemBeIndexed(item: WorkspaceItem): boolean {
-  if (item.deletedAt) return false;
+  if (item.deletedAt || isWorkCanvasItem(item)) { return false; }
   if (item.aiPolicy === "disabled") return false;
   return true;
 }
@@ -31,7 +32,7 @@ export function filterItemsByExecutionPolicy(
   const allowed: WorkspaceItem[] = [];
 
   for (const item of items) {
-    if (item.deletedAt || item.aiPolicy === "disabled") {
+    if (!canItemBeIndexed(item)) {
       excludedCount++;
       continue;
     }

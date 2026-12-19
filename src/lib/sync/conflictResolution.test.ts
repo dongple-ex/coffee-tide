@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { WorkspaceItem } from "../data/contracts";
+import { addWorkCard, createBoardItem, readBoard, withBoard } from "../canvas/workCanvas";
 import { workspaceDbName } from "../browser/workspaceDb";
 import type { SyncConflict } from "./contracts";
 import { buildConflictResolutionPlan } from "./conflictResolution";
@@ -78,5 +79,47 @@ describe("sync conflict resolution", () => {
     expect(workspaceDbName("guest")).toBe("coffeeTide_workspace_db");
     expect(workspaceDbName("guest")).not.toBe(workspaceDbName("usr_alice"));
     expect(workspaceDbName("usr_alice")).not.toBe(workspaceDbName("usr_bob"));
+  });
+});
+
+describe("캔버스 충돌 보호", () => {
+  const now = "2026-12-14T10:00:00.000Z";
+  const options = { now, copyId: "board-copy" };
+  const item = createBoardItem(baseItem, []);
+  const first = addWorkCard(readBoard(item)!, {
+    id: "card", kind: "document", title: "원본",
+    document: { id: "doc", type: "doc", title: "원본", content: "변경", createdAt: now, updatedAt: now },
+  });
+  const original = addWorkCard(first, { id: "note", kind: "note", title: "참고" });
+  const local = withBoard(item, { ...original, links: [{ from: "card", to: "note" }] });
+  const collision = (other: WorkspaceItem): SyncConflict => ({
+    itemId: item.id, localItem: local, serverItem: { ...other, version: 3 }, detectedAt: now, resolved: false,
+  });
+  it.each([
+    { ...local, deletedAt: now },
+    withBoard(local, { ...original, cards: original.cards.slice(1) }),
+    withBoard(local, { ...original, cards: original.cards.map(card => ({ ...card, archived: true })) }),
+    withBoard(local, { ...original, cards: original.cards.map(card => card.document ?
+      { ...card, document: { ...card.document, id: "different" } } : card) }),
+    withBoard(local, { ...original, cards: original.cards.map(card => card.document ?
+      { ...card, document: { ...card.document, content: "다른 본문" } } : card) }),
+  ])("일반 충돌 선택으로 삭제·보관·분리·변경을 되돌릴 수 없다 (%#)", server => {
+    expect(() => buildConflictResolutionPlan([local], "keep_local", collision(server), options)).toThrow();
+  });
+
+  it("사본에서 내부 문서와 카드 ID를 새로 연결하고 원래 보드는 그대로 둔다", () => {
+    const before = structuredClone(local);
+    const result = buildConflictResolutionPlan([local], "keep_both", collision(local), options);
+    const copy = result.items.find(row => row.id === options.copyId)!;
+    const copied = readBoard(copy)!;
+    expect(copied.cards[0].id).not.toBe("card");
+    expect(copied.cards[1].id).not.toBe("note");
+    expect(copied.cards[0].document?.id).not.toBe("doc");
+    expect(copied.cards[0].document?.content).toBe("변경");
+    expect(copied.links).toEqual([{ from: copied.cards[0].id, to: copied.cards[1].id }]);
+    expect(copied.events[0].cardId).toBe(copied.cards[0].id);
+    expect(result.mutation?.payload).toEqual(copy);
+    expect(local).toEqual(before);
+    expect(result.items.find(row => row.id === local.id)).toEqual({ ...local, version: 3 });
   });
 });
