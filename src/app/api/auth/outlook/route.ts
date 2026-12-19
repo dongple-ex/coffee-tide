@@ -22,10 +22,7 @@ export async function GET(request: NextRequest) {
     return NextResponse.redirect(new URL("/api/auth/outlook", authOrigin));
   }
   if (!isOutlookConfigured()) {
-    return NextResponse.json(
-      { error: "Outlook 연동이 서버에 설정되지 않았습니다 (.env의 MS_* 변수 확인)" },
-      { status: 501 }
-    );
+    return NextResponse.redirect(new URL("/?error=outlook_not_configured", authOrigin));
   }
   const state = randomBytes(16).toString("hex");
   const redirectUri = getOutlookIntegrationCallbackUrl(currentOrigin);

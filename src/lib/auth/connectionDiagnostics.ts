@@ -178,21 +178,38 @@ export async function diagnoseConnections(
         );
       }
     }
-    if (profile.ok) {
+    if (profile.ok && session.outlookToken) {
+      const mail = await apiCheck(
+        "https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages?$top=1&$select=id",
+        session.outlookToken
+      );
+      const permissionIssue = mail.status === 401 || mail.status === 403;
+      if (permissionIssue) errors.outlook = "Outlook 재연동이 필요합니다";
       session.outlookEmail =
         profile.data?.mail || profile.data?.userPrincipalName || session.outlookEmail;
-    } else if (profile.status === 401 || profile.status === 403) {
-      errors.outlook = "Outlook 재연동이 필요합니다";
+      sections.push(
+        [
+          "### Outlook",
+          `- 상태: ${mail.ok ? "✅ 정상 연결" : permissionIssue ? "⚠️ 계정 연결됨 · 메일 권한 확인 필요" : "⚠️ 계정 연결됨 · 메일 API 확인 실패"}`,
+          `- 계정: ${session.outlookEmail || "확인 불가"}`,
+          checkLine("메일 읽기", mail),
+          `- 토큰 갱신: ${refreshed ? "이번 진단에서 갱신 완료" : "불필요"}`,
+        ].join("\n")
+      );
+    } else {
+      if (profile.status === 401 || profile.status === 403) {
+        errors.outlook = "Outlook 재연동이 필요합니다";
+      }
+      sections.push(
+        [
+          "### Outlook",
+          `- 상태: ${profile.status ? "❌ 인증 확인 실패" : "⚠️ Microsoft API 확인 실패"}`,
+          `- 계정: ${session.outlookEmail || "확인 불가"}`,
+          checkLine("Microsoft 계정", profile),
+          `- 토큰 갱신: ${refreshed ? "이번 진단에서 갱신 완료" : "불필요"}`,
+        ].join("\n")
+      );
     }
-    sections.push(
-      [
-        "### Outlook",
-        `- 상태: ${profile.ok ? "✅ 정상 연결" : profile.status ? "❌ 인증 확인 실패" : "⚠️ Microsoft API 확인 실패"}`,
-        `- 계정: ${session.outlookEmail || "확인 불가"}`,
-        checkLine("메일 읽기", profile),
-        `- 토큰 갱신: ${refreshed ? "이번 진단에서 갱신 완료" : "불필요"}`,
-      ].join("\n")
-    );
   }
 
   if (!session.notionToken || !session.notionDbId) {

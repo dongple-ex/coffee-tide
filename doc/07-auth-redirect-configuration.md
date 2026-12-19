@@ -54,12 +54,51 @@ http://localhost:3000/api/auth/google/callback
 
 ## 4. Microsoft Entra ID (Outlook 사용 시)
 
-웹 Redirect URI:
+Outlook 연동은 Microsoft Entra 앱 등록 값이 서버에 설정되어 있을 때만 동작합니다.
+값이 없는 서버에서 `연동하기`를 누르면 `/?error=outlook_not_configured`로 돌아와 안내 문구가 표시됩니다.
+
+### 4.1 앱 등록
+
+[Microsoft Entra 관리 센터](https://entra.microsoft.com)의 `앱 등록 > 새 등록`에서 아래 값으로 등록합니다.
+
+| 항목 | 값 |
+|---|---|
+| 지원되는 계정 유형 | 모든 조직 디렉터리의 계정 및 개인 Microsoft 계정 |
+| 리디렉션 URI 플랫폼 | 웹 |
+| 리디렉션 URI | 아래 두 주소 |
+| API 권한 (Microsoft Graph, 위임된 권한) | `User.Read`, `Mail.Read`, `Mail.ReadWrite`, `offline_access` |
+| 클라이언트 암호 | `인증서 및 암호 > 새 클라이언트 암호`에서 발급한 뒤 `값` 열을 복사 |
 
 ```text
 https://coffee-tide.dongple.kr/api/auth/outlook/callback
 http://localhost:3000/api/auth/outlook/callback
 ```
+
+- 회사 테넌트 하나만 허용하려면 계정 유형을 단일 테넌트로 등록하고 `MS_TENANT_ID`에 그 테넌트 ID를 넣습니다.
+- 조직 계정에서 관리자 동의를 요구하면 `API 권한` 화면에서 관리자 동의를 허용합니다.
+
+### 4.2 환경 변수
+
+| 변수 | 값 |
+|---|---|
+| `NEXT_PUBLIC_MS_CLIENT_ID` | 앱 등록 개요 화면의 애플리케이션(클라이언트) ID |
+| `MS_CLIENT_SECRET` | 클라이언트 암호의 `값` (`비밀 ID`가 아님) |
+| `MS_TENANT_ID` | 기본값 `common`. 단일 테넌트로 등록했다면 그 테넌트 ID |
+
+- 로컬: `.env.local`에 넣고 개발 서버를 다시 시작합니다.
+- 운영: Vercel Production 환경 변수에 넣고 재배포합니다.
+
+⚠️ 클라이언트 암호에는 만료일이 있습니다. 만료되면 연동과 토큰 갱신이 모두 실패하므로 새 암호를 발급해 `MS_CLIENT_SECRET`을 교체해야 합니다.
+
+### 4.3 연동 실패 시 돌아오는 오류 코드
+
+| `/?error=` 값 | 뜻 | 확인할 곳 |
+|---|---|---|
+| `outlook_not_configured` | 서버에 `NEXT_PUBLIC_MS_CLIENT_ID` 또는 `MS_CLIENT_SECRET`이 없음 | 4.2 환경 변수 |
+| `outlook_denied` | 사용자가 Microsoft 동의 화면에서 취소함 | 다시 연동 |
+| `outlook_provider` | Microsoft 로그인 단계의 오류 | 서버 로그의 `Outlook 인증 오류` 줄, 4.1의 계정 유형·리디렉션 URI |
+| `outlook_auth` | OAuth state 불일치 또는 10분 초과 | 다시 연동 |
+| `outlook_token` | 인증 코드를 토큰으로 교환하지 못함 | 클라이언트 암호 값·만료일, 리디렉션 URI |
 
 ## 5. 동작 확인
 
@@ -68,3 +107,4 @@ http://localhost:3000/api/auth/outlook/callback
 3. 카카오톡 또는 Instagram 내부 브라우저에서는 외부 브라우저 안내가 표시되는지 확인합니다.
 4. 로그인 완료 후 주소가 `https://coffee-tide.dongple.kr`인지 확인합니다.
 5. 설정에서 Google을 연동한 뒤 AI 바리스타에 `/connect`를 입력해 Gmail·Calendar·Drive를 검사합니다.
+6. 설정에서 Outlook을 연동하면 카드에 연결된 계정 주소가 표시되는지 확인하고, `/connect`의 Outlook `메일 읽기` 줄이 `사용 가능`인지 확인합니다.

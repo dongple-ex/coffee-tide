@@ -1673,6 +1673,12 @@ export default function Home() {
             errorMsg = "Outlook 연동 중 오류가 발생했습니다 (토큰 발급 실패).";
           } else if (errorParam === "outlook_auth") {
             errorMsg = "Outlook 연동 보안 확인(OAuth State)에 실패했습니다. 다시 시도해 주세요.";
+          } else if (errorParam === "outlook_denied") {
+            errorMsg = "Microsoft 계정의 권한 동의가 취소되어 Outlook을 연동하지 않았습니다.";
+          } else if (errorParam === "outlook_provider") {
+            errorMsg = "Microsoft 로그인 단계에서 오류가 발생해 Outlook을 연동하지 못했습니다. 잠시 후 다시 시도해 주세요.";
+          } else if (errorParam === "outlook_not_configured") {
+            errorMsg = "Outlook 연동이 아직 이 서버에 설정되지 않았습니다. 서버 관리자가 Microsoft 앱 등록 정보를 설정한 뒤에 사용할 수 있습니다.";
           } else {
             errorMsg = `외부 서비스 연동에 실패했습니다 (${errorParam}).`;
           }
