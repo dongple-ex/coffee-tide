@@ -11,6 +11,7 @@ import { TelegramConnectionCard } from "./TelegramConnectionCard";
 
 interface Props {
   connections: ConnectionState | null;
+  loadingMails?: boolean;
   errors: MailsResponse["errors"];
   driveBackupEnabled: boolean;
   onChangeDriveBackupEnabled: (enabled: boolean) => void;
@@ -40,6 +41,7 @@ interface Props {
 
 export function ConnectionsSection({
   connections,
+  loadingMails,
   errors,
   driveBackupEnabled,
   onChangeDriveBackupEnabled,
@@ -62,6 +64,7 @@ export function ConnectionsSection({
   onPickFolder,
 }: Props) {
   // 연동 폼 입력값은 이 패널 밖에서 쓰이지 않는다 — 지역 state로 둔다
+  const folderStatus = connections ? "미연동" : loadingMails ? "확인 중" : "확인 필요";
   const [notionToken, setNotionToken] = useState("");
   const [notionDbId, setNotionDbId] = useState("");
   const [obsidianPath, setObsidianPath] = useState("");
@@ -114,6 +117,11 @@ export function ConnectionsSection({
 
       <div className={styles.connGrid}>
         <TelegramConnectionCard />
+        {!connections ? (
+          <p className={styles.connNote} role="status">
+            {loadingMails ? "서비스 연동 상태를 확인하고 있어요." : "서비스 연동 상태를 확인하지 못했습니다. 대시보드에서 다시 시도해 주세요."}
+          </p>
+        ) : <>
         <div className={styles.connCard}>
           <div className={styles.connHead}>
             <OutlookIcon /> Outlook
@@ -243,13 +251,14 @@ export function ConnectionsSection({
           )}
         </div>
 
+        </>}
         <div className={styles.connCard}>
           <div className={styles.connHead}>
             <ObsidianIcon /> Obsidian
             <span
               className={`${styles.connStatus} ${connections?.obsidian || browserObsidian ? styles.connOn : ""}`}
             >
-              {connections?.obsidian ? "연동됨" : browserObsidian ? "브라우저 연동" : "미연동"}
+              {connections?.obsidian ? "연동됨" : browserObsidian ? "브라우저 연동" : folderStatus}
             </span>
           </div>
           {connections?.obsidian ? (
@@ -312,7 +321,7 @@ export function ConnectionsSection({
                 ? `연동됨 · ${connections?.localDocPaths?.length ?? 0}개 폴더`
                 : browserDocs.length > 0
                   ? `브라우저 · ${browserDocs.length}개 폴더`
-                  : "미연동"}
+                  : folderStatus}
             </span>
           </div>
           {browserDocs.map((folder) => (
@@ -379,7 +388,7 @@ export function ConnectionsSection({
             <span
               className={`${styles.connStatus} ${connections?.llm || browserLlm ? styles.connOn : ""}`}
             >
-              {connections?.llm ? "연동됨" : browserLlm ? "브라우저 연동" : "미연동"}
+              {connections?.llm ? "연동됨" : browserLlm ? "브라우저 연동" : folderStatus}
             </span>
           </div>
           {connections?.llm ? (

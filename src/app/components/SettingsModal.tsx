@@ -87,6 +87,7 @@ export interface SettingsModalProps {
   storageStatus?: DataStorageStatus;
   onRetrySync?: () => void;
   connections: ConnectionState | null;
+  loadingMails?: boolean;
   errors?: Partial<Record<string, string>>;
   fsaSupported: boolean;
   browserObsidian?: BrowserFolderInfo;
@@ -176,6 +177,7 @@ export function SettingsModal({
   storageStatus,
   onRetrySync,
   connections,
+  loadingMails,
   errors,
   fsaSupported,
   browserObsidian,
@@ -423,6 +425,7 @@ export function SettingsModal({
           <div id="settings-panel-connections" role="tabpanel" aria-labelledby="settings-tab-connections" className={styles.settingsTabPanel}>
             <ConnectionsSection
               connections={connections}
+              loadingMails={loadingMails}
               errors={errors}
               driveBackupEnabled={driveBackupEnabled}
               onChangeDriveBackupEnabled={onChangeDriveBackupEnabled}

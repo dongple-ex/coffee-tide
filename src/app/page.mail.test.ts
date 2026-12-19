@@ -8,7 +8,7 @@ const declarations: string[] = [];
 let diagnosis = "";
 function visit(node: ts.Node) {
   if (ts.isVariableStatement(node) && node.declarationList.declarations.some(declaration =>
-    ["mailRequestIdRef", "lastDiagnosedMailRequestRef", "mailChangeRef", "fetchMails"].includes(declaration.name.getText(source))
+    ["mailRequestIdRef", "lastDiagnosedMailRequestRef", "mailChangeRef", "mailLimitRef", "pendingMailRef", "collectMails", "fetchMails", "enterDashboard", "finishGoogleIdSignIn", "stopMailSync"].includes(declaration.name.getText(source))
   )) {
     declarations.push(node.getText(source));
   }
@@ -31,12 +31,15 @@ const code = ts.transpileModule(`${declarations.join("\n")}\nfunction diagnose(j
 function fixture() {
   const context = {
     useCallback: (fn: unknown) => fn, useRef: (current: number) => ({ current }),
-    fetch: vi.fn(), fetchLimit: 20, showToast: vi.fn(),
+    fetch: vi.fn(), fetchLimit: 20, showToast: vi.fn(), AbortController,
+    setAuthUserEmail: vi.fn(), setAuthBusy: vi.fn(),
     setPhase: vi.fn(), setSessionExpired: vi.fn(), setFetchFailed: vi.fn(),
-    setConnections: vi.fn(), setServerMails: vi.fn(), setErrors: vi.fn(), setAiError: vi.fn(), setDismissed: vi.fn(),
+    setMailLoaded: vi.fn(), setConnections: vi.fn(), setServerMails: vi.fn(), setErrors: vi.fn(), setAiError: vi.fn(), setDismissed: vi.fn(),
   };
-  const page = runInNewContext(`${code}\n({ fetchMails, disconnect, diagnose })`, context) as {
-    fetchMails: (silent?: boolean) => Promise<unknown>;
+  const page = runInNewContext(`${code}\n({ fetchMails, disconnect, diagnose, finishGoogleIdSignIn, stopMailSync })`, context) as {
+    fetchMails: (silent?: boolean, limit?: number) => Promise<unknown>;
+    finishGoogleIdSignIn: (email: string) => Promise<void>;
+    stopMailSync: () => void;
     disconnect: (route: string) => Promise<void>;
     diagnose: (json: object, mailChange?: number) => void;
   };
@@ -44,6 +47,86 @@ function fixture() {
 }
 
 const data = { mails: [{ id: "fresh" }], connections: { naver: false } };
+
+it("로그인 성공 후 수집이 끝나지 않아도 대시보드를 연다", async () => {
+  const page = fixture();
+  const waiting = Promise.withResolvers<Response>();
+  page.fetch.mockResolvedValueOnce(Response.json({ success: true })).mockReturnValueOnce(waiting.promise);
+  const signingIn = page.finishGoogleIdSignIn("guest@example.invalid");
+  await vi.waitFor(() => expect(page.fetch).toHaveBeenCalledTimes(2));
+  try {
+    expect(page.setPhase).toHaveBeenCalledWith("ready");
+    expect(page.setAuthBusy).toHaveBeenCalledWith(false);
+    expect(page.setServerMails).not.toHaveBeenCalledWith(data.mails);
+  } finally {
+    waiting.resolve(Response.json(data));
+    await signingIn;
+  }
+  await vi.waitFor(() => expect(page.setServerMails).toHaveBeenCalledWith(data.mails));
+});
+
+it("첫 수집 도중 인증이 만료되어도 이미 열린 작성 화면을 유지한다", async () => {
+  const page = fixture();
+  page.fetch.mockResolvedValueOnce(Response.json({ success: true })).mockResolvedValueOnce(new Response(null, { status: 401 }));
+  await page.finishGoogleIdSignIn("guest@example.invalid");
+  await vi.waitFor(() => expect(page.setPhase).toHaveBeenCalledTimes(2));
+  expect(page.setPhase).toHaveBeenNthCalledWith(1, "ready");
+  expect(page.setSessionExpired).toHaveBeenLastCalledWith(true);
+  expect(page.setPhase.mock.calls[1][0]("ready")).toBe("ready");
+});
+
+it("로그아웃 중 중단한 요청이 끝나도 이전 메일을 다시 표시하지 않는다", async () => {
+  const page = fixture();
+  const waiting = Promise.withResolvers<Response>();
+  page.fetch.mockReturnValueOnce(waiting.promise);
+  const pending = page.fetchMails(true);
+  page.stopMailSync();
+  expect(page.fetch.mock.calls[0][1].signal.aborted).toBe(true);
+  waiting.resolve(Response.json(data));
+  await expect(pending).resolves.toBeNull();
+  expect(page.setServerMails).not.toHaveBeenCalled();
+  expect(page.setConnections).not.toHaveBeenCalled();
+});
+
+it("로그인에 실패하면 대시보드를 열거나 메일을 가져오지 않는다", async () => {
+  const page = fixture();
+  page.fetch.mockResolvedValueOnce(Response.json({}, { status: 401 }));
+  await expect(page.finishGoogleIdSignIn("guest@example.invalid")).rejects.toThrow();
+  expect(page.fetch).toHaveBeenCalledOnce();
+  expect(page.setPhase).not.toHaveBeenCalled();
+});
+
+it("같은 수집이 진행 중이면 자동 갱신은 진행 중인 결과를 공유한다", async () => {
+  const page = fixture();
+  const waiting = Promise.withResolvers<Response>();
+  page.fetch.mockReturnValue(waiting.promise);
+  const initial = page.fetchMails();
+  const poll = page.fetchMails(true);
+  waiting.resolve(Response.json(data));
+  expect(await Promise.all([initial, poll])).toEqual([data, data]);
+  expect(page.fetch).toHaveBeenCalledOnce();
+  expect(page.setServerMails).toHaveBeenCalledOnce();
+});
+
+it("항목이 더 사라지지 않았으면 기존 숨김 목록을 보존한다", async () => {
+  const page = fixture();
+  page.fetch.mockResolvedValueOnce(Response.json(data));
+  await page.fetchMails(true);
+  const current = ["fresh"];
+  expect(page.setDismissed.mock.calls[0][0](current)).toBe(current);
+});
+
+it("수집 상한이 바뀌면 늦게 온 응답을 버리고 새 상한의 결과만 반영한다", async () => {
+  const page = fixture();
+  const waiting = Promise.withResolvers<Response>();
+  page.fetch.mockReturnValueOnce(waiting.promise).mockResolvedValueOnce(Response.json(data));
+  const old = page.fetchMails(true);
+  await page.fetchMails(true, 10);
+  waiting.resolve(Response.json({ mails: [], connections: {} }));
+  await old;
+  expect(page.fetch.mock.calls.map(([url]) => url)).toEqual(["/api/mails?limit=20", "/api/mails?limit=10"]);
+  expect(page.setServerMails).toHaveBeenCalledExactlyOnceWith(data.mails);
+});
 
 it.each(["http", "network"])("해제 요청 실패(%s) 시 재시도만 안내한다", async failure => {
   const page = fixture();
@@ -63,7 +146,7 @@ it("해제에 성공하면 완료를 알리고 메일을 다시 수집한다", a
   page.fetch.mockResolvedValueOnce(Response.json({ success: true })).mockResolvedValueOnce(Response.json(data));
   await page.disconnect("mail/kakao");
   expect(page.showToast).toHaveBeenCalledWith(expect.stringContaining("연결을 풀어"));
-  expect(page.fetch).toHaveBeenNthCalledWith(2, "/api/mails?limit=20");
+  expect(page.fetch).toHaveBeenNthCalledWith(2, "/api/mails?limit=20", { signal: expect.any(AbortSignal) });
 });
 
 it.each(["401", "json", "network"])("늦은 이전 요청(%s)이 새 메일과 연결 상태를 바꾸지 않는다", async step => {
@@ -119,6 +202,15 @@ it("해제 전에 시작한 진단은 해제 후의 연결을 복원하지 않�
   await page.disconnect("mail/naver");
   page.diagnose({ connections: { naver: true } }, 0);
   await vi.waitFor(() => expect(page.setConnections).toHaveBeenCalledExactlyOnceWith(data.connections));
+});
+
+it("처음 받은 샘플 표시가 더 빠른 진단 결과에 가려지지 않는다", async () => {
+  const page = fixture();
+  page.fetch.mockResolvedValueOnce(Response.json({ ...data, connections: { naver: true, mock: true } }));
+  const pending = page.fetchMails(true);
+  page.diagnose({ connections: { kakao: true } });
+  await pending;
+  expect(page.setConnections.mock.calls[1][0]({ kakao: true })).toEqual({ kakao: true, mock: true });
 });
 
 it("진단 전에 시작한 수집은 메일을 반영하되 진단 결과를 덮지 않는다", async () => {

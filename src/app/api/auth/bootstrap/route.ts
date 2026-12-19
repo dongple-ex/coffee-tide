@@ -6,6 +6,14 @@ import {
 } from "@/lib/auth/integrationStore";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 
+export async function GET() {
+  const session = await readSession();
+  if (!session) {
+    return unauthorized();
+  }
+  return new NextResponse(null, { status: 204, headers: { "Cache-Control": "private, no-store" } });
+}
+
 export async function POST() {
   const supabase = await createServerSupabaseClient();
   if (!supabase) return unauthorized();
@@ -23,7 +31,10 @@ export async function POST() {
     console.error("[POST /api/auth/bootstrap] Profile upsert failed", profileError.message);
   }
 
-  const current = await readSession();
+  const previous = await readSession();
+  const current = previous?.userEmail === user.email || previous?.userEmail === "guest@coffeetide.dongple.kr"
+    ? previous
+    : null;
   const next = {
     ...current,
     userEmail: user.email,
