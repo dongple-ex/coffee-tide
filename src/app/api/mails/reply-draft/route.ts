@@ -12,6 +12,7 @@ import {
   writeSessionForCurrentUser,
 } from "@/lib/auth/integrationStore";
 import { REFRESH_WINDOW_MS, refreshChannel } from "@/lib/auth/refresh";
+import { isImapMailProviderId } from "@/lib/mail/imapMailProviders";
 
 export async function POST(request: NextRequest) {
   let session = await readSessionWithIntegrations();
@@ -23,7 +24,7 @@ export async function POST(request: NextRequest) {
     source?: string;
     instruction?: string;
   };
-  if (!body.id || !body.bodyContent) {
+  if (!body.id || typeof body.bodyContent !== "string" || !body.bodyContent.trim()) {
     return NextResponse.json({ error: "id와 bodyContent가 필요합니다" }, { status: 400 });
   }
 
@@ -45,7 +46,9 @@ export async function POST(request: NextRequest) {
   if (body.source !== "outlook" || !session.outlookToken) {
     return NextResponse.json({
       success: true,
-      message: "답장 초안 다 썼어요! (Outlook을 연결하면 임시보관함까지 넣어드려요)",
+      message: isImapMailProviderId(body.source)
+        ? "답장 초안을 만들었습니다. 임시보관함에 저장하지 않았습니다. 내용을 검토한 뒤 메일에 복사해 주세요."
+        : "답장 초안 다 썼어요! (Outlook을 연결하면 임시보관함까지 넣어드려요)",
       draftText,
     });
   }

@@ -23,7 +23,7 @@ interface Props {
   browserLlm?: BrowserFolderInfo;
   browserNeedsPermission: boolean;
 
-  onDisconnect: (route: string, method?: "POST" | "DELETE") => void;
+  onDisconnect: (route: string, method?: "POST" | "DELETE") => void | Promise<void>;
   onConnectPath: (route: string, path: string) => void;
   /** @returns 성공 여부 — 성공했을 때만 입력값을 비운다 */
   onConnectNotion: (token: string, dbId: string) => Promise<boolean>;
@@ -196,6 +196,7 @@ export function ConnectionsSection({
           <MailAccountCard
             key={provider}
             provider={provider}
+            mock={connections?.mock}
             connected={Boolean(connections?.[provider])}
             email={provider === "naver" ? connections?.naverEmail : connections?.kakaoEmail}
             error={errors?.[provider]}

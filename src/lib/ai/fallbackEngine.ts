@@ -2,7 +2,7 @@
 // AI 없이도 분류·브리핑·규칙 파싱·붙여넣기 추출이 동작해야 함 (00-product-spec 원칙 4).
 
 import { CATEGORY_LABELS, SOURCE_LABELS, UnifiedCategory, UnifiedData } from "../types/unified";
-import { AutomationRule } from "../automation/rules";
+import { AutomationRule, normalizeRuleSource } from "../automation/rules";
 import type { CopilotUserConfig } from "./harness";
 import {
   conversationFallback,
@@ -181,14 +181,12 @@ export function parseRuleFallback(text: string): AutomationRule | null {
   else if (/(노션|notion|아웃룩|outlook|지메일|gmail|네이버|naver|카카오|kakao|옵시디언|obsidian)/i.test(t)) field = "source";
 
   let value = "";
-  const quoted = t.match(/["'“”]([^"'“”]+)["'“”]/);
-  if (quoted) {
+  const quoted = t.match(/["'“”‘’]([^"'“”‘’]+)["'“”‘’]/);
+  if (quoted && field !== "source") {
     value = quoted[1];
   } else if (field === "source") {
-    const src = t.match(/(노션|notion|아웃룩|outlook|지메일|gmail|네이버|naver|카카오|kakao|옵시디언|obsidian)/i)?.[1] ?? "";
-    value =
-      { 노션: "notion", 아웃룩: "outlook", 지메일: "gmail", 네이버: "naver", 카카오: "kakao", 옵시디언: "obsidian" }[src] ||
-      src.toLowerCase();
+    const src = quoted?.[1] ?? t.match(/(노션|notion|아웃룩|outlook|지메일|gmail|네이버|naver|카카오|kakao|옵시디언|obsidian)/i)?.[1] ?? "";
+    value = normalizeRuleSource(src);
   } else {
     // "제목에 X 있으면/포함되면" 문형에서 키워드 추출
     const kw = t.match(/(?:제목|본문|내용)?에?\s*['"]?([\w가-힣]+)['"]?\s*(?:이|가)?\s*(?:있|포함|들어)/);

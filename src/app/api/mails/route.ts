@@ -7,6 +7,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { buildFetchers, connectionState, isMockMode } from "@/lib/adapters/factory";
 import { ImapAuthError } from "@/lib/adapters/imapMail";
+import { isImapRetryPaused, setImapRetryPaused } from "@/lib/auth/imapRetry";
+import { isImapMailProviderId } from "@/lib/mail/imapMailProviders";
 import { AuthExpiredError } from "@/lib/adapters/outlook";
 import { ObsidianAdapter } from "@/lib/adapters/obsidian";
 import { classifyTasks } from "@/lib/ai/gemini";
@@ -77,6 +79,11 @@ export async function GET(request: NextRequest) {
   const imapAuthFailed = new Set<"naver" | "kakao">();
   const collected = await Promise.all(
     channels.map(async (channel) => {
+      if (!isMockMode() && isImapMailProviderId(channel) && isImapRetryPaused(request, session!, channel)) {
+        imapAuthFailed.add(channel);
+        errors[channel] = "로그인에 실패해 자동 수집을 잠시 중지했습니다. IMAP 설정과 앱 비밀번호를 확인해 주세요";
+        return [];
+      }
       try {
         return await collect(channel, session!);
       } catch (err) {
@@ -159,6 +166,11 @@ export async function GET(request: NextRequest) {
     errors: Object.keys(errors).length > 0 ? errors : undefined,
     ai_error: errors.llm ? true : undefined,
   });
+  for (const provider of imapAuthFailed) {
+    if (!isImapRetryPaused(request, session, provider)) {
+      setImapRetryPaused(request, res, session, provider, true);
+    }
+  }
   let preserveIntegrations = false;
   for (const provider of refreshedProviders) {
     if (!(await persistRefreshedIntegration(provider, session))) {

@@ -131,6 +131,10 @@ export function TaskItemCard({
           </p>
         )}
 
+        {(item.source === "naver" || item.source === "kakao") && !item.content?.trim() && (
+          <p className={styles.taskContent}>본문이 없어 답장 초안을 만들 수 없습니다. 원문을 확인해 주세요.</p>
+        )}
+
         {item.actionDirective && (
           <div className={styles.actionDirective}>
             💡 <strong>행동 지침:</strong> {item.actionDirective}
@@ -167,7 +171,7 @@ export function TaskItemCard({
           {(item.source === "outlook" ||
             item.source === "gmail" ||
             item.source === "naver" ||
-            item.source === "kakao") && (
+            item.source === "kakao") && item.content?.trim() && (
             <button
               type="button"
               className={styles.btnAction}

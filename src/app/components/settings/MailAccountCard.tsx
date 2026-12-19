@@ -8,13 +8,14 @@ import styles from "../../page.module.css";
 interface Props {
   provider: ImapMailProviderId;
   connected: boolean;
+  mock?: boolean;
   /** 연결된 메일 주소 */
   email?: string;
   /** 수집 중 발생한 오류 문구 */
   error?: string;
   /** @returns 성공 여부 — 성공했을 때만 입력값을 비운다 */
   onConnect: (provider: ImapMailProviderId, email: string, password: string) => Promise<boolean>;
-  onDisconnect: (provider: ImapMailProviderId) => void;
+  onDisconnect: (provider: ImapMailProviderId) => void | Promise<void>;
 }
 
 const ICONS: Record<ImapMailProviderId, React.ReactNode> = {
@@ -23,11 +24,23 @@ const ICONS: Record<ImapMailProviderId, React.ReactNode> = {
 };
 
 /** 메일 주소와 앱 비밀번호로 연결하는 IMAP 메일 카드 (네이버·카카오 공용) */
-export function MailAccountCard({ provider, connected, email, error, onConnect, onDisconnect }: Props) {
+export function MailAccountCard({ provider, connected, mock, email, error, onConnect, onDisconnect }: Props) {
   const preset = IMAP_MAIL_PROVIDERS[provider];
   const [address, setAddress] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
+
+  const disconnect = async () => {
+    if (busy) {
+      return;
+    }
+    setBusy(true);
+    try {
+      await onDisconnect(provider);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -51,13 +64,13 @@ export function MailAccountCard({ provider, connected, email, error, onConnect, 
       <div className={styles.connHead}>
         {ICONS[provider]} {preset.label}
         <span
-          className={`${styles.connStatus} ${error ? styles.connErr : connected ? styles.connOn : ""}`}
+          className={`${styles.connStatus} ${mock ? "" : error ? styles.connErr : connected ? styles.connOn : ""}`}
         >
-          {error ? "확인 필요" : connected ? "연동됨" : "미연동"}
+          {mock ? "샘플 데이터" : error ? "확인 필요" : connected ? "연동됨" : "미연동"}
         </span>
       </div>
-      {error && <p className={styles.connNote}>{error}</p>}
-      {connected ? (
+      {!mock && error && <p className={styles.connNote}>{error}</p>}
+      {!mock && (connected || email) && (
         <>
           {email && (
             <div className={styles.folderRow}>
@@ -66,11 +79,12 @@ export function MailAccountCard({ provider, connected, email, error, onConnect, 
               </span>
             </div>
           )}
-          <button className={styles.btn} onClick={() => onDisconnect(provider)}>
+          <button className={styles.btn} disabled={busy} onClick={() => void disconnect()}>
             해제
           </button>
         </>
-      ) : (
+      )}
+      {!mock && !connected && (
         <form onSubmit={(event) => void submit(event)} style={{ display: "contents" }}>
           <input
             className={styles.input}
@@ -93,7 +107,7 @@ export function MailAccountCard({ provider, connected, email, error, onConnect, 
               aria-label={`${preset.label} 앱 비밀번호`}
             />
             <button className={styles.btn} type="submit" disabled={busy}>
-              {busy ? "확인 중…" : "연동"}
+              {busy ? "확인 중…" : email ? "재연동" : "연동"}
             </button>
           </div>
           <details className={styles.connDetails}>

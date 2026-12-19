@@ -1,9 +1,10 @@
 // IMAP 메일 어댑터 — 네이버·카카오 메일의 받은편지함을 읽기 전용으로 조회한다.
 // 접속 정보는 mail/imapMailProviders.ts 기준표에서만 가져오며 사용자가 서버 주소를 정할 수 없다.
 
+import { createHash } from "node:crypto";
 import { ImapFlow } from "imapflow";
 import type { MessageStructureObject } from "imapflow";
-import { IMAP_MAIL_PROVIDERS, ImapMailProviderId } from "../mail/imapMailProviders";
+import { IMAP_MAIL_PROVIDERS, ImapMailProviderId, normalizeMailAddress } from "../mail/imapMailProviders";
 import { UnifiedData } from "../types/unified";
 import { cleanHtmlContent, excerpt } from "./textUtils";
 
@@ -24,7 +25,7 @@ export class ImapAuthError extends Error {
 /** 어댑터가 쓰는 imapflow 기능만 추린 형태 — 시험에서 가짜 클라이언트를 넣는다 */
 export type ImapClient = Pick<
   ImapFlow,
-  "connect" | "logout" | "close" | "mailboxOpen" | "search" | "fetchAll" | "download" | "usable"
+  "connect" | "logout" | "close" | "mailboxOpen" | "search" | "fetchAll" | "download" | "usable" | "on" | "off"
 >;
 
 export interface ImapConnectOptions {
@@ -71,11 +72,13 @@ export function pickTextPart(structure: MessageStructureObject | undefined): Tex
   let plain: TextPart | null = null;
   let html: TextPart | null = null;
   const visit = (node: MessageStructureObject) => {
+    if (node.disposition?.toLowerCase() === "attachment" || node.type.toLowerCase() === "message/rfc822") {
+      return;
+    }
     if (node.childNodes?.length) {
       node.childNodes.forEach(visit);
       return;
     }
-    if (node.disposition?.toLowerCase() === "attachment") return;
     const type = node.type.toLowerCase();
     // 단일 파트 메일은 루트 노드에 part 번호가 없고 본문은 "1"로 내려받는다
     const part = node.part || "1";
@@ -109,20 +112,31 @@ export class ImapMailAdapter {
       password: this.credentials.password,
       verifyOnly,
     });
-    const deadline = setTimeout(() => client.close(), SESSION_DEADLINE_MS);
-    try {
+    let fail!: (error: Error) => void;
+    const interrupted = new Promise<never>((_, reject) => {
+      fail = reject;
+    });
+    client.on("error", fail);
+    const deadline = setTimeout(() => fail(new Error("IMAP 응답 시간이 초과되었습니다")), SESSION_DEADLINE_MS);
+    const execute = async () => {
       await client.connect();
-      return await run(client);
+      const result = await run(client);
+      if (client.usable) {
+        await client.logout();
+      }
+      return result;
+    };
+    try {
+      return await Promise.race([interrupted, execute()]);
     } catch (error) {
-      if (isAuthenticationFailure(error)) throw new ImapAuthError(this.provider);
+      if (isAuthenticationFailure(error)) {
+        throw new ImapAuthError(this.provider);
+      }
       throw error;
     } finally {
       clearTimeout(deadline);
-      if (client.usable) {
-        await client.logout().catch(() => client.close());
-      } else {
-        client.close();
-      }
+      client.close();
+      client.off("error", fail);
     }
   }
 
@@ -133,10 +147,20 @@ export class ImapMailAdapter {
 
   /** since 이후에 받은 메일을 최신순으로 limit건까지 가져온다 */
   async fetchRecent(limit: number, since: Date): Promise<UnifiedData[]> {
+    const address = normalizeMailAddress(this.provider, this.credentials.user);
+    if (!address.ok) {
+      throw new Error(address.error);
+    }
+    const accountId = createHash("sha256").update(address.email).digest("hex").slice(0, 32);
     return this.withClient(false, async (client) => {
       const mailbox = await client.mailboxOpen("INBOX", { readOnly: true });
       const uids = await client.search({ since }, { uid: true });
-      if (!uids || uids.length === 0) return [];
+      if (!uids) {
+        throw new Error("IMAP 받은편지함 검색에 실패했습니다");
+      }
+      if (uids.length === 0) {
+        return [];
+      }
 
       const targets = [...uids].sort((a, b) => b - a).slice(0, limit);
       const messages = await client.fetchAll(
@@ -151,7 +175,7 @@ export class ImapMailAdapter {
       for (const message of messages) {
         const sender = message.envelope?.from?.[0];
         items.push({
-          id: `${this.provider}-${mailbox.uidValidity}-${message.uid}`,
+          id: `${this.provider}-${accountId}-${mailbox.uidValidity}-${message.uid}`,
           source: this.provider,
           title: message.envelope?.subject?.trim() || "(제목 없음)",
           content: await this.readBody(client, message.uid, message.bodyStructure),

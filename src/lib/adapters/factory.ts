@@ -119,6 +119,7 @@ export function buildFetchers(
 export function connectionState(session: SessionData) {
   if (isMockMode()) {
     return {
+      mock: true,
       google: true,
       outlook: true,
       naver: true,

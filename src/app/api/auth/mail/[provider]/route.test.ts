@@ -13,7 +13,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@/lib/auth/integrationStore", () => ({
   readSessionWithIntegrations: mocks.session,
-  deleteIntegrationForCurrentUser: mocks.remove,
+  deleteIntegrationWithStatus: mocks.remove,
   storeIntegrationWithStatus: mocks.store,
   writeSessionForCurrentUser: mocks.writeForUser,
 }));
@@ -63,6 +63,7 @@ describe("POST /api/auth/mail/[provider]", () => {
     mocks.rateLimited.mockReturnValue(false);
     mocks.verify.mockResolvedValue(undefined);
     mocks.store.mockResolvedValue("stored");
+    mocks.remove.mockResolvedValue("deleted");
     mocks.writeForUser.mockImplementation(async (res: NextResponse) => res);
     mocks.writeCookie.mockImplementation((res: NextResponse) => res);
   });
@@ -190,6 +191,25 @@ describe("POST /api/auth/mail/[provider]", () => {
     expect(mocks.verify).not.toHaveBeenCalled();
   });
 
+  it("Mock 모드에서는 실제 계정을 해제하지 않는다", async () => {
+    vi.stubEnv("MOCK_MODE", "true");
+    const res = await call("naver", { action: "disconnect" });
+
+    expect(res.status).toBe(409);
+    expect(mocks.remove).not.toHaveBeenCalled();
+    expect(mocks.writeForUser).not.toHaveBeenCalled();
+  });
+
+  it("삭제 거절 시 해제 성공이나 세션 쿠키를 보내지 않는다", async () => {
+    mocks.remove.mockResolvedValue("rejected");
+    const res = await call("kakao", { action: "disconnect" });
+
+    expect(res.status).toBe(503);
+    expect((await res.json()).error).toContain("다시 시도");
+    expect(mocks.writeForUser).not.toHaveBeenCalled();
+    expect(mocks.writeCookie).not.toHaveBeenCalled();
+  });
+
   it("해제하면 저장소 행과 세션의 해당 서비스 필드만 지운다", async () => {
     mocks.session.mockResolvedValue({
       ...SESSION,
@@ -204,7 +224,7 @@ describe("POST /api/auth/mail/[provider]", () => {
     const res = await call("naver", { action: "disconnect" });
 
     expect(res.status).toBe(200);
-    expect(mocks.remove).toHaveBeenCalledWith("naver");
+    expect(mocks.remove).toHaveBeenCalledWith("naver", expect.objectContaining({ naverEmail: "barista@naver.com" }));
     expect(mocks.writeForUser).toHaveBeenCalledWith(expect.anything(), {
       ...SESSION,
       kakaoEmail: "barista@kakao.com",

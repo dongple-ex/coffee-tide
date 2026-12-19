@@ -234,6 +234,7 @@ export async function diagnoseConnections(
         status = "❌ 로그인 실패 · IMAP 사용 설정과 앱 비밀번호 확인 필요";
         loginLine = "- IMAP 로그인: ❌ 인증 실패";
       } else {
+        errors[provider] = `${preset.label} 서버 접속을 확인하지 못했습니다`;
         status = `⚠️ 저장정보 있음 · ${preset.host} 접속 확인 실패`;
         loginLine = "- IMAP 로그인: ⚠️ 실시간 확인 실패";
       }

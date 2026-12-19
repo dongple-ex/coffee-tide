@@ -23,6 +23,21 @@ it("forwards the mail and instructions to AI and only saves Outlook drafts", asy
   await POST(request({ ...body, source: "outlook" }));
   expect(mocks.save).toHaveBeenCalledWith("mail-1", "샘플 생성 답변");
 });
+it.each(["naver", "kakao"])("returns a text-only %s draft even when Outlook is connected", async source => {
+  const response = await POST(request({ id: "mail-1", source, bodyContent: "샘플 원문" }));
+  expect(response.status).toBe(200);
+  const json = await response.json();
+  expect(json.draftText).toBe("샘플 생성 답변");
+  expect(json.message).toContain("임시보관함에 저장하지 않았습니다");
+  expect(json.message).not.toContain("Outlook");
+  expect(mocks.save).not.toHaveBeenCalled();
+});
+it.each(["", "   \n"])("rejects empty mail content before calling AI", async bodyContent => {
+  const response = await POST(request({ id: "mail-1", source: "naver", bodyContent }));
+  expect(response.status).toBe(400);
+  expect(mocks.generate).not.toHaveBeenCalled();
+  expect(mocks.save).not.toHaveBeenCalled();
+});
 it("labels fallback text and does not persist it as an AI-generated draft", async () => {
   mocks.generate.mockResolvedValue({ text: "기본 예시", generated: false });
   const response = await POST(request({ id: "mail-1", source: "outlook", bodyContent: "샘플 원문", instruction: "내용을 수정해줘" }));

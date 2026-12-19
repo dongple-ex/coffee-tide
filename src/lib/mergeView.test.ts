@@ -27,6 +27,34 @@ describe("buildMergedView - in-place ordering", () => {
     category: "reference",
   });
 
+  it("주소가 없는 예전 ID는 메일 내용과 발신 시각까지 같을 때만 저장 상태를 이어 쓴다", () => {
+    const legacy: UnifiedData = {
+      ...baseItem("naver-777-11", "견적서"),
+      source: "naver",
+      author: { name: "담당자", email: "sender@example.test" },
+      workNote: "확인 완료",
+      status: "completed",
+    };
+    const current: UnifiedData = {
+      ...legacy,
+      id: `naver-${"a".repeat(32)}-777-11`,
+      status: "pending",
+      workNote: undefined,
+    };
+
+    expect(buildMergedView([legacy], [current], [], [], 24)).toMatchObject([
+      { id: legacy.id, status: "completed", workNote: "확인 완료" },
+    ]);
+    for (const other of [
+      { ...current, title: "다른 제목" },
+      { ...current, content: "다른 본문" },
+      { ...current, created_at: new Date().toISOString() },
+      { ...current, author: { name: "담당자", email: "other@example.test" } },
+    ]) {
+      expect(buildMergedView([legacy], [other], [], [], 24).map(item => item.id)).toEqual([legacy.id, other.id]);
+    }
+  });
+
   it("keeps overridden external items in their original relative position when status changes to completed", () => {
     const serverItems: UnifiedData[] = [
       baseItem("llm-1", "첫 번째 LLM 결과"),

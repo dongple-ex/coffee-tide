@@ -4,10 +4,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { ImapAuthError, ImapMailAdapter } from "@/lib/adapters/imapMail";
 import { isMockMode } from "@/lib/adapters/factory";
+import { setImapConnection } from "@/lib/auth/imapCookies";
+import { setImapRetryPaused } from "@/lib/auth/imapRetry";
 import { clientIpFromRequest } from "@/lib/auth/apiGuard";
 import { unauthorized, writeSession } from "@/lib/auth/cookies";
 import {
-  deleteIntegrationForCurrentUser,
+  deleteIntegrationWithStatus,
   readSessionWithIntegrations,
   storeIntegrationWithStatus,
   writeSessionForCurrentUser,
@@ -20,6 +22,7 @@ import {
 } from "@/lib/mail/imapMailProviders";
 import {
   imapMailSessionFields,
+  readImapMailCredentials,
   withoutImapMailCredentials,
 } from "@/lib/mail/imapMailSession";
 import { isApiRateLimited } from "@/lib/youtube/rateLimit";
@@ -54,22 +57,28 @@ export async function POST(
     password?: unknown;
   };
 
-  if (body.action === "disconnect") {
-    await deleteIntegrationForCurrentUser(provider);
-    return writeSessionForCurrentUser(
-      NextResponse.json({ success: true }),
-      withoutImapMailCredentials(session, provider)
-    );
-  }
-  if (body.action !== "connect") {
+  if (body.action !== "connect" && body.action !== "disconnect") {
     return fail("action은 connect 또는 disconnect여야 합니다", 400);
   }
 
   if (isMockMode()) {
     return fail(
-      "지금은 Mock 모드(MOCK_MODE=true)라서 실제 메일 계정을 연결할 수 없습니다. 화면의 메일은 샘플 데이터입니다.",
+      "지금은 Mock 모드(MOCK_MODE=true)라서 실제 메일 계정을 연결하거나 해제할 수 없습니다. 화면의 메일은 샘플 데이터입니다.",
       409
     );
+  }
+
+  if (body.action === "disconnect") {
+    const removed = await deleteIntegrationWithStatus(provider, session);
+    if (removed === "rejected" || (removed === "unavailable" && !readImapMailCredentials(session, provider))) {
+      return fail(`${preset.label} 연결을 해제하지 못했습니다. 잠시 후 다시 시도해 주세요.`, 503);
+    }
+    const response = await writeSessionForCurrentUser(
+      NextResponse.json({ success: true }),
+      withoutImapMailCredentials(session, provider)
+    );
+    setImapRetryPaused(request, response, session, provider, false);
+    return setImapConnection(response, session, provider, "disconnect");
   }
 
   const address = normalizeMailAddress(provider, typeof body.email === "string" ? body.email : "");
@@ -123,7 +132,9 @@ export async function POST(
     );
   }
   const response = NextResponse.json({ success: true, email: address.email });
-  return stored === "stored"
-    ? writeSessionForCurrentUser(response, next)
+  const result = stored === "stored"
+    ? await writeSessionForCurrentUser(response, next)
     : writeSession(response, next);
+  setImapRetryPaused(request, result, next, provider, false);
+  return setImapConnection(result, next, provider, stored === "stored" ? "stored" : "connect");
 }

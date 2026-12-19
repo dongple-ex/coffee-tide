@@ -4,6 +4,8 @@ vi.mock("server-only", () => ({}));
 vi.mock("./integrationStore", () => ({ persistRefreshedIntegration: vi.fn() }));
 vi.mock("./refresh", () => ({ REFRESH_WINDOW_MS: 60_000, refreshChannel: vi.fn() }));
 
+import { randomUUID } from "node:crypto";
+import { ImapMailAdapter } from "@/lib/adapters/imapMail";
 import { diagnoseConnections } from "./connectionDiagnostics";
 import type { SessionData } from "./session";
 
@@ -15,6 +17,23 @@ function json(body: object, status = 200) {
     headers: { "Content-Type": "application/json" },
   });
 }
+
+it("IMAP 접속 지연은 인증 성공과 구분하고 저장된 연결을 유지한다", async () => {
+  const verify = vi.spyOn(ImapMailAdapter.prototype, "verify").mockRejectedValue(new Error("ETIMEDOUT"));
+  try {
+    const result = await diagnoseConnections({
+      userEmail: "user@example.test",
+      createdAt: new Date().toISOString(),
+      naverEmail: "barista@naver.com",
+      naverImapUser: "barista",
+      naverImapPassword: randomUUID(),
+    });
+    expect(result.connections.naver).toBe(true);
+    expect(result.errors?.naver).toContain("접속");
+  } finally {
+    verify.mockRestore();
+  }
+});
 
 describe("diagnoseConnections — Outlook", () => {
   const fetchMock = vi.fn<typeof fetch>();

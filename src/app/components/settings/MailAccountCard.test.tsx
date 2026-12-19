@@ -45,6 +45,26 @@ describe("MailAccountCard", () => {
     expect(html).not.toContain('type="password"');
   });
 
+  it("인증이 거절된 저장 계정은 해제하거나 다시 연결할 수 있다", () => {
+    const html = render({ email: "saved@example.invalid", error: "로그인에 실패했습니다" });
+
+    expect(html).toContain("확인 필요");
+    expect(html).toContain("saved@example.invalid");
+    expect(html).toContain("해제");
+    expect(html).toContain('type="password"');
+    expect(html).toContain("재연동");
+  });
+
+  it.each([true, false])("샘플 카드는 연결 상태(%s)와 관계없이 조작할 수 없다", connected => {
+    const html = render({ mock: true, connected, email: "sample@example.invalid" });
+
+    expect(html).toContain("샘플 데이터");
+    expect(html).not.toContain("연동됨");
+    expect(html).not.toContain("해제");
+    expect(html).not.toContain("<button");
+    expect(html).not.toContain("<input");
+  });
+
   it("로그인 오류가 나면 오류 문구와 함께 다시 입력할 수 있게 한다", () => {
     const html = render({ connected: false, error: "로그인에 실패했습니다" });
 

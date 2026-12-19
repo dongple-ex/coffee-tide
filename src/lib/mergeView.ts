@@ -27,6 +27,17 @@ export function getWorkflowSection(
   return TODO_CATS.has(item.category ?? "") ? "todo" : "rest";
 }
 
+function previousImapItem(mail: UnifiedData, manual: Map<string, UnifiedData>) {
+  const match = /^(naver|kakao)-[a-f0-9]{32}-(\d+-\d+)$/.exec(mail.id);
+  if (!match || !mail.author.email || !mail.content) {
+    return undefined;
+  }
+  const previous = manual.get(`${match[1]}-${match[2]}`);
+  return previous?.source === mail.source && previous.created_at === mail.created_at &&
+    previous.author.email === mail.author.email && previous.title === mail.title &&
+    previous.content === mail.content ? previous : undefined;
+}
+
 export function buildMergedView(
   manualItems: UnifiedData[],
   serverMails: UnifiedData[],
@@ -41,10 +52,10 @@ export function buildMergedView(
 
   // 외부 항목이 manualItems에 의해 상태/속성이 덮어써진 경우(local override),
   // 원래 있던 외부 항목의 위치(순서)를 그대로 유지하면서 내용만 덮어쓴다.
-  const serverIds = new Set(serverMails.map((s) => s.id));
+  const mergedServer = serverMails.map((s) => manualMap.get(s.id) ?? previousImapItem(s, manualMap) ?? s);
+  const serverIds = new Set(mergedServer.map((s) => s.id));
   const pureManual = manualItems.filter((i) => !serverIds.has(i.id));
   const pureManualIds = new Set(pureManual.map((i) => i.id));
-  const mergedServer = serverMails.map((s) => manualMap.get(s.id) ?? s);
 
   const all = [...pureManual, ...mergedServer];
   const visible = all.filter((i) => !dismissedIds.has(i.id));

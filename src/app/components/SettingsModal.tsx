@@ -93,7 +93,7 @@ export interface SettingsModalProps {
   browserDocs: BrowserFolderInfo[];
   browserLlm?: BrowserFolderInfo;
   browserNeedsPermission: boolean;
-  onDisconnect: (route: string, method?: "POST" | "DELETE") => void;
+  onDisconnect: (route: string, method?: "POST" | "DELETE") => void | Promise<void>;
   onConnectPath: (route: string, path: string) => void;
   onConnectNotion: (token: string, dbId: string) => Promise<boolean>;
   onConnectMail: (provider: ImapMailProviderId, email: string, password: string) => Promise<boolean>;

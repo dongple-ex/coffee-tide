@@ -18,8 +18,21 @@ export interface ProcessedData extends UnifiedData {
   automated?: string[];
 }
 
+export function normalizeRuleSource(value: string): string {
+  const name = value.trim().toLowerCase().replace(/^(네이버|카카오|naver|kakao)\s*메일$/, "$1");
+  switch (name) {
+    case "네이버": return "naver";
+    case "카카오": return "kakao";
+    case "노션": return "notion";
+    case "아웃룩": return "outlook";
+    case "지메일": return "gmail";
+    case "옵시디언": return "obsidian";
+    default: return name;
+  }
+}
+
 function matches(item: UnifiedData, rule: AutomationRule): boolean {
-  const v = rule.value.toLowerCase();
+  const v = rule.field === "source" ? normalizeRuleSource(rule.value) : rule.value.toLowerCase();
   if (!v) return false;
   switch (rule.field) {
     case "source":

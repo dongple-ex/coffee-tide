@@ -8,6 +8,7 @@ export default defineConfig({
   },
   resolve: {
     alias: {
+      "server-only": fileURLToPath(import.meta.resolve("next/dist/compiled/server-only/empty.js")),
       "@": fileURLToPath(new URL("./src", import.meta.url)),
     },
   },
