@@ -119,9 +119,14 @@ export function ConnectionsSection({
             </span>
           </div>
           {connections?.outlook ? (
-            <button className={styles.btn} onClick={() => onDisconnect("outlook", "DELETE")}>
-              해제
-            </button>
+            <>
+              {connections.outlookEmail && (
+                <p className={styles.connNote}>{connections.outlookEmail}</p>
+              )}
+              <button className={styles.btn} onClick={() => onDisconnect("outlook", "DELETE")}>
+                해제
+              </button>
+            </>
           ) : (
             <a className={styles.btn} href="/api/auth/outlook" style={{ textAlign: "center" }}>
               연동하기
