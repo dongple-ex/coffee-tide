@@ -68,6 +68,30 @@ export const MOCK_MAILS: UnifiedData[] = [
     category: "reference",
     status: "pending",
   },
+  {
+    id: "mock-naver-1",
+    source: "naver",
+    title: "[견적 회신] 사무실 원두 정기 배송 견적서 보내드립니다",
+    content:
+      "요청하신 월 2회 정기 배송 견적서를 첨부했습니다. 이번 주 금요일까지 회신 주시면 다음 달부터 적용됩니다.",
+    created_at: new Date(Date.now() - 3 * 3600 * 1000).toISOString(),
+    author: { name: "이영희 매니저", email: "yhlee@example.com" },
+    url: "https://mail.naver.com/",
+    category: "action_required",
+    status: "pending",
+  },
+  {
+    id: "mock-kakao-1",
+    source: "kakao",
+    title: "다음 주 수요일 외부 미팅 장소 변경 안내",
+    content:
+      "다음 주 수요일 오후 3시 미팅 장소가 판교 오피스 5층 회의실로 변경되었습니다. 참석 가능 여부를 알려 주세요.",
+    created_at: new Date(Date.now() - 5 * 3600 * 1000).toISOString(),
+    author: { name: "최민수 팀장", email: "mschoi@example.com" },
+    url: "https://mail.kakao.com/",
+    category: "meeting",
+    status: "pending",
+  },
 ];
 
 export const MOCK_NOTION_PAGES: UnifiedData[] = [

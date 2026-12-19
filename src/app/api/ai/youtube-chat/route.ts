@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { chatYoutube } from "@/lib/ai/gemini";
+import { requireSignedInUser } from "@/lib/auth/apiGuard";
 import { normalizeYouTubeVideoUrl } from "@/lib/youtube/url";
 import { isYouTubeRequestRateLimited } from "@/lib/youtube/rateLimit";
 import { youtubeAiErrorStatus } from "@/lib/youtube/aiError";
@@ -8,7 +9,10 @@ export const maxDuration = 60; // YouTube 분석 시 오래 걸릴 수 있으므
 
 export async function POST(req: NextRequest) {
   try {
-    if (isYouTubeRequestRateLimited(req, "youtube-chat", 6)) {
+    const auth = await requireSignedInUser();
+    if (!auth.ok) return auth.response;
+
+    if (isYouTubeRequestRateLimited(req, "youtube-chat", 6, 60_000, `user:${auth.user.id}`)) {
       return NextResponse.json(
         { success: false, error: "요청이 너무 많습니다. 잠시 후 다시 시도해 주세요." },
         { status: 429, headers: { "Retry-After": "60" } }

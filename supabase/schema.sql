@@ -107,7 +107,7 @@ CREATE INDEX IF NOT EXISTS spark_briefings_user_received_idx
 -- 외부 서비스 OAuth/Integration 자격정보
 CREATE TABLE IF NOT EXISTS public.user_integrations (
   user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
-  provider TEXT NOT NULL CHECK (provider IN ('google', 'outlook', 'notion')),
+  provider TEXT NOT NULL CHECK (provider IN ('google', 'outlook', 'notion', 'naver', 'kakao')),
   credentials_ciphertext TEXT NOT NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now()),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now()),

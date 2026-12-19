@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
+import { rateLimitScopeKey, requireValidSession } from "@/lib/auth/apiGuard";
 import { getDataGoKrServiceKey, getOpenWeatherApiKey } from "@/lib/env";
 import { createTtlCache } from "@/lib/cache/memoryCache";
+import { isApiRateLimited } from "@/lib/youtube/rateLimit";
 
 interface WeatherData {
   temp: number;
@@ -256,6 +258,14 @@ async function fetchOpenWeatherMap(lat: number, lon: number, apiKey: string) {
 }
 
 export async function GET(request: Request) {
+  const auth = await requireValidSession();
+  if (!auth.ok) return auth.response;
+  if (isApiRateLimited(rateLimitScopeKey(request, auth.identity), "weather", 30)) {
+    return NextResponse.json(
+      { success: false, reason: "요청이 너무 많습니다. 잠시 후 다시 시도해 주세요." },
+      { status: 429, headers: { "Retry-After": "60" } }
+    );
+  }
   const { searchParams } = new URL(request.url);
   const latRaw = searchParams.get("lat");
   const lonRaw = searchParams.get("lon");

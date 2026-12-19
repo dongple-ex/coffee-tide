@@ -28,6 +28,7 @@ function render(connections: ConnectionState, outlookError?: string) {
       onDisconnect={() => undefined}
       onConnectPath={() => undefined}
       onConnectNotion={async () => false}
+      onConnectMail={async () => false}
       onAddLocalDocFolder={async () => false}
       onRemoveLocalDocFolder={() => undefined}
       onConnectBrowserFolder={() => undefined}

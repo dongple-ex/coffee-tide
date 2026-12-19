@@ -26,6 +26,8 @@ const SOURCES = new Set<UnifiedSource>([
   "obsidian",
   "outlook",
   "gmail",
+  "naver",
+  "kakao",
   "gcalendar",
   "gdrive",
   "notion",

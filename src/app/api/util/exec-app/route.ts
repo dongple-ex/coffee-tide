@@ -10,7 +10,7 @@ import { NextResponse } from "next/server";
 import { spawn } from "child_process";
 import { access, constants } from "fs/promises";
 import path from "path";
-import { readSession, unauthorized } from "@/lib/auth/cookies";
+import { requireSignedInUser } from "@/lib/auth/apiGuard";
 
 /** 브라우저·설치 앱 딥링크에서 실제로 쓰는 스킴만 허용 */
 const ALLOWED_URL_SCHEMES = new Set([
@@ -40,15 +40,27 @@ export type Classified =
 
 const MAX_TARGET_LENGTH = 500;
 
+const ALLOWED_ENV_VARS = new Set([
+  "LOCALAPPDATA",
+  "APPDATA",
+  "USERPROFILE",
+  "PROGRAMFILES",
+  "PROGRAMFILES(X86)",
+  "COMMONPROGRAMFILES",
+  "HOME",
+]);
+
 /** Windows 환경변수(%VAR%) 또는 POSIX 환경변수($VAR)를 치환 (K13) */
 export function expandEnvVars(target: string): string {
   if (process.platform === "win32") {
-    return target.replace(/%([a-zA-Z0-9_]+)%/g, (_, varName) => {
-      return process.env[varName] || `%${varName}%`;
+    return target.replace(/%([a-zA-Z0-9_()]+)%/g, (full, varName: string) => {
+      if (!ALLOWED_ENV_VARS.has(varName.toUpperCase())) return full;
+      return process.env[varName] || full;
     });
   }
-  return target.replace(/\$([a-zA-Z0-9_]+)/g, (_, varName) => {
-    return process.env[varName] || `$${varName}`;
+  return target.replace(/\$([a-zA-Z0-9_]+)/g, (full, varName: string) => {
+    if (!ALLOWED_ENV_VARS.has(varName.toUpperCase())) return full;
+    return process.env[varName] || full;
   });
 }
 
@@ -64,8 +76,12 @@ export function classifyTarget(raw: string): Classified {
     return { kind: "invalid", reason: "실행 대상에 허용되지 않는 문자가 있습니다." };
   }
 
+  if (trimmed.startsWith("\\\\")) {
+    return { kind: "invalid", reason: "네트워크 UNC 경로는 보안상 실행할 수 없습니다." };
+  }
+
   // 경로 판정을 URL 파싱보다 먼저 한다 — "C:\..."는 new URL()에서 프로토콜 "c:"로 잘못 잡힌다
-  const isWindowsPath = /^[a-zA-Z]:[\\/]/.test(trimmed) || trimmed.startsWith("\\\\");
+  const isWindowsPath = /^[a-zA-Z]:[\\/]/.test(trimmed);
   const isPosixPath = trimmed.startsWith("/");
 
   if (isWindowsPath || isPosixPath) {
@@ -119,8 +135,8 @@ function launch(command: string, args: string[], cwd?: string): Promise<void> {
 }
 
 export async function POST(request: Request) {
-  const session = await readSession();
-  if (!session) return unauthorized();
+  const auth = await requireSignedInUser();
+  if (!auth.ok) return auth.response;
 
   if (isLocalExecDisabled()) {
     return NextResponse.json(
@@ -168,7 +184,7 @@ export async function POST(request: Request) {
       }
     }
 
-    return NextResponse.json({ success: true, target: classified.value });
+    return NextResponse.json({ success: true });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     console.warn("[coffeeTide] Exec app failed:", message);

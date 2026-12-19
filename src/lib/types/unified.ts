@@ -8,6 +8,8 @@ export type UnifiedSource =
   | "obsidian"
   | "outlook"
   | "gmail"
+  | "naver"
+  | "kakao"
   | "gcalendar"
   | "gdrive"
   | "notion"
@@ -58,6 +60,8 @@ export interface UnifiedData {
 export interface ConnectionState {
   google: boolean;
   outlook: boolean;
+  naver: boolean;
+  kakao: boolean;
   notion: boolean;
   obsidian: boolean;
   local_doc: boolean;
@@ -65,13 +69,20 @@ export interface ConnectionState {
   localDocPaths?: string[]; // 로컬 문서는 다중 폴더
   googleEmail?: string;
   outlookEmail?: string;
+  naverEmail?: string;
+  kakaoEmail?: string;
 }
 
 export interface MailsResponse {
   mails: UnifiedData[];
   userEmail: string;
   connections: ConnectionState;
-  errors?: Partial<Record<"google" | "outlook" | "notion" | "obsidian" | "local_doc" | "llm", string>>;
+  errors?: Partial<
+    Record<
+      "google" | "outlook" | "naver" | "kakao" | "notion" | "obsidian" | "local_doc" | "llm",
+      string
+    >
+  >;
   ai_error?: boolean;
 }
 
@@ -91,6 +102,8 @@ export const SOURCE_LABELS: Record<UnifiedSource, string> = {
   obsidian: "Obsidian",
   outlook: "Outlook",
   gmail: "Gmail",
+  naver: "네이버 메일",
+  kakao: "카카오메일",
   gcalendar: "Google 캘린더",
   gdrive: "Google 드라이브",
   notion: "Notion",

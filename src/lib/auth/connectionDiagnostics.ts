@@ -1,5 +1,8 @@
 import "server-only";
 
+import { ImapAuthError, ImapMailAdapter } from "@/lib/adapters/imapMail";
+import { IMAP_MAIL_PROVIDER_IDS, IMAP_MAIL_PROVIDERS } from "@/lib/mail/imapMailProviders";
+import { readImapMailCredentials } from "@/lib/mail/imapMailSession";
 import type { ConnectionState, MailsResponse } from "@/lib/types/unified";
 import { persistRefreshedIntegration } from "./integrationStore";
 import { REFRESH_WINDOW_MS, refreshChannel } from "./refresh";
@@ -212,6 +215,34 @@ export async function diagnoseConnections(
     }
   }
 
+  const imapAuthFailed = new Set<(typeof IMAP_MAIL_PROVIDER_IDS)[number]>();
+  for (const provider of IMAP_MAIL_PROVIDER_IDS) {
+    const preset = IMAP_MAIL_PROVIDERS[provider];
+    const credentials = readImapMailCredentials(session, provider);
+    if (!credentials) {
+      sections.push(`### ${preset.label}\n- 상태: ❌ 미연동`);
+      continue;
+    }
+    let status = "✅ 정상 연결";
+    let loginLine = "- IMAP 로그인: ✅ 사용 가능";
+    try {
+      await new ImapMailAdapter(provider, credentials).verify();
+    } catch (error) {
+      if (error instanceof ImapAuthError) {
+        imapAuthFailed.add(provider);
+        errors[provider] = `${preset.label} 재연동이 필요합니다`;
+        status = "❌ 로그인 실패 · IMAP 사용 설정과 앱 비밀번호 확인 필요";
+        loginLine = "- IMAP 로그인: ❌ 인증 실패";
+      } else {
+        status = `⚠️ 저장정보 있음 · ${preset.host} 접속 확인 실패`;
+        loginLine = "- IMAP 로그인: ⚠️ 실시간 확인 실패";
+      }
+    }
+    sections.push(
+      [`### ${preset.label}`, `- 상태: ${status}`, `- 계정: ${credentials.email}`, loginLine].join("\n")
+    );
+  }
+
   if (!session.notionToken || !session.notionDbId) {
     sections.push("### Notion\n- 상태: ❌ 미연동");
   } else {
@@ -247,6 +278,8 @@ export async function diagnoseConnections(
   const connections: ConnectionState = {
     google: Boolean(session.googleToken),
     outlook: Boolean(session.outlookToken),
+    naver: Boolean(readImapMailCredentials(session, "naver")) && !imapAuthFailed.has("naver"),
+    kakao: Boolean(readImapMailCredentials(session, "kakao")) && !imapAuthFailed.has("kakao"),
     notion: Boolean(session.notionToken && session.notionDbId),
     obsidian: Boolean(session.obsidianVaultPath),
     local_doc: Boolean(session.localDocPaths?.length),
@@ -254,6 +287,8 @@ export async function diagnoseConnections(
     localDocPaths: session.localDocPaths ?? [],
     googleEmail: session.googleEmail,
     outlookEmail: session.outlookEmail,
+    naverEmail: session.naverEmail,
+    kakaoEmail: session.kakaoEmail,
   };
   if (errors.google?.includes("재연동")) connections.google = false;
   if (errors.outlook) connections.outlook = false;
@@ -269,7 +304,7 @@ export async function diagnoseConnections(
       `- LLM 산출물 서버 경로: ${connections.llm ? "✅ 설정됨" : "미설정"}`,
       "- 모바일 브라우저 폴더 권한은 기기별 브라우저 설정이므로 이 명령에서 검사하지 않습니다.",
       "",
-      "> 이 결과를 기준으로 현재 화면의 Google·Outlook·Notion 연동 표시도 갱신했습니다.",
+      "> 이 결과를 기준으로 현재 화면의 Google·Outlook·네이버 메일·카카오메일·Notion 연동 표시도 갱신했습니다.",
     ].join("\n")
   );
 

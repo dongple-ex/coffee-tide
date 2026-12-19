@@ -23,7 +23,7 @@ coffeeTide는 직접 입력과 붙여넣기만으로 바로 시작할 수 있고
 - **생산성 도구**: 자동화 규칙, 팔로업, 퇴근 핸드오프, 타이머, 계산기, 날씨, 출퇴근, 바로가기
 - **휴식·소식 번들**: 폴더별 도구 탐색과 X·Instagram·Threads·사이트 소식 모아보기. 인증 설정과 지원 범위는 [소식 번들 안내](doc/social-news-bundles.md) 참고
 - **영상 보기 모드**: 듣기·축소·PiP·전체 보기, 재생 위치의 YouTube 원본 이동. 모바일 축소 보기와 PiP 실패 복원 지원
-- **데이터 확장**: Google·Outlook·Notion·Obsidian·로컬 문서·LLM 산출물, Supabase 기반 동기화와 지식 검색
+- **데이터 확장**: Google·Outlook·네이버 메일·카카오메일·Notion·Obsidian·로컬 문서·LLM 산출물, Supabase 기반 동기화와 지식 검색. 네이버·카카오 메일 연결 조건은 [네이버·카카오 메일 연동](doc/mail-imap-integration.md) 참고
 
 ## 데이터 표시 원칙
 

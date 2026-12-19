@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import type { YouTubeChapter } from "@/lib/types/youtube";
+import { rateLimitScopeKey, requireValidSession } from "@/lib/auth/apiGuard";
 import { isAllowedYouTubeCaptionUrl, parseYouTubeVideoId } from "@/lib/youtube/url";
 import { isYouTubeRequestRateLimited } from "@/lib/youtube/rateLimit";
 import { readResponseTextLimited } from "@/lib/youtube/server";
@@ -270,7 +271,10 @@ function transcriptText(rawPayload: string): string {
 
 export async function POST(req: NextRequest) {
   try {
-    if (isYouTubeRequestRateLimited(req, "youtube-transcript", 8)) {
+    const auth = await requireValidSession();
+    if (!auth.ok) return auth.response;
+
+    if (isYouTubeRequestRateLimited(req, "youtube-transcript", 8, 60_000, rateLimitScopeKey(req, auth.identity))) {
       return NextResponse.json(
         { success: false, error: "요청이 너무 많습니다. 잠시 후 다시 시도해 주세요." },
         { status: 429, headers: { "Retry-After": "60" } }
@@ -341,7 +345,7 @@ export async function POST(req: NextRequest) {
     let summary = sourceText ? `${sourceText.slice(0, 260)}${sourceText.length > 260 ? "…" : ""}` : "영상 요약 정보가 없습니다.";
     let points = chapters.slice(0, 3).map((chapter) => chapter.label);
 
-    if (isGeminiConfigured() && sourceText) {
+    if (auth.isSignedIn && isGeminiConfigured() && sourceText) {
       try {
         const prompt = `역할: 유튜브 영상 요약기
 영상 제목: ${title}

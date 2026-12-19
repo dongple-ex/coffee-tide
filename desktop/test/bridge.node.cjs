@@ -231,3 +231,15 @@ test('UTF-8 text survives splitting a Korean character across HTTP chunks', asyn
   assert.equal(status, 200);
   assert.equal(snapshot.speech, '안녕 ☕');
 });
+
+test('bridge rejects untrusted third-party vercel.app origins and allows CoffeeTide origins', async (t) => {
+  const { port } = await fixture(t);
+  const evilHttps = await fetch(`http://127.0.0.1:${port}/health`, { headers: { Origin: 'https://evil-attacker.vercel.app' } });
+  assert.equal(evilHttps.status, 403);
+  const evilHttp = await fetch(`http://127.0.0.1:${port}/health`, { headers: { Origin: 'http://coffeetide.vercel.app' } });
+  assert.equal(evilHttp.status, 403);
+  const prod = await fetch(`http://127.0.0.1:${port}/health`, { headers: { Origin: 'https://coffee-tide.dongple.kr' } });
+  assert.equal(prod.status, 200);
+  const preview = await fetch(`http://127.0.0.1:${port}/health`, { headers: { Origin: 'https://coffee-tide-preview.vercel.app' } });
+  assert.equal(preview.status, 200);
+});

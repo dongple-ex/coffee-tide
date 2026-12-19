@@ -1214,6 +1214,8 @@
 .badge_paste { background: rgba(74, 222, 128, 0.15); color: #a3e635; }
 .badge_outlook { background: rgba(0, 120, 212, 0.2); color: #4db2ff; }
 .badge_gmail { background: rgba(234, 67, 53, 0.18); color: #ff8a80; }
+.badge_naver { background: rgba(3, 199, 90, 0.18); color: #5fe39a; }
+.badge_kakao { background: rgba(254, 229, 0, 0.16); color: #fee500; }
 .badge_gcalendar { background: rgba(66, 133, 244, 0.2); color: #8ab4f8; }
 .badge_gdrive { background: rgba(251, 188, 4, 0.2); color: #fdd663; }
 .badge_notion { background: rgba(255, 255, 255, 0.12); color: #e6ecf5; }
@@ -2666,6 +2668,18 @@
   color: #b91c1c;
 }
 
+:global([data-theme="light"]) .badge_naver,
+:global([data-theme="mega"]) .badge_naver {
+  background: rgba(3, 199, 90, 0.12);
+  color: #047a3b;
+}
+
+:global([data-theme="light"]) .badge_kakao,
+:global([data-theme="mega"]) .badge_kakao {
+  background: rgba(254, 229, 0, 0.35);
+  color: #5c4a00;
+}
+
 :global([data-theme="light"]) .badge_gcalendar {
   background: rgba(66, 133, 244, 0.1);
   color: #1a73e8;
@@ -3153,6 +3167,18 @@
   background: rgba(220, 38, 38, 0.1);
   color: #b91c1c;
   border: 1px solid rgba(220, 38, 38, 0.25);
+}
+
+:global([data-theme="notebook"]) .badge_naver {
+  background: rgba(3, 199, 90, 0.1);
+  color: #047a3b;
+  border: 1px solid rgba(3, 199, 90, 0.3);
+}
+
+:global([data-theme="notebook"]) .badge_kakao {
+  background: rgba(254, 229, 0, 0.3);
+  color: #5c4a00;
+  border: 1px solid rgba(180, 150, 0, 0.35);
 }
 
 :global([data-theme="notebook"]) .badge_gcalendar {

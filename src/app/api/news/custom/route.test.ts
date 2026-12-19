@@ -1,10 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { NextRequest } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 
-const { collectSiteContentMock, summarizeSiteContentMock } = vi.hoisted(() => ({
+const { collectSiteContentMock, summarizeSiteContentMock, requireValidSessionMock } = vi.hoisted(() => ({
   collectSiteContentMock: vi.fn(),
   summarizeSiteContentMock: vi.fn(),
+  requireValidSessionMock: vi.fn(),
 }));
+
+vi.mock("@/lib/auth/apiGuard", async () => {
+  const actual = await vi.importActual<typeof import("@/lib/auth/apiGuard")>("@/lib/auth/apiGuard");
+  return {
+    ...actual,
+    requireValidSession: requireValidSessionMock,
+  };
+});
 
 vi.mock("@/lib/news/collect", () => ({
   normalizeUrl: (raw: string) => (/^https?:\/\//i.test(raw) ? raw : `https://${raw}`),
@@ -21,6 +30,12 @@ describe("custom news route", () => {
   beforeEach(() => {
     collectSiteContentMock.mockReset();
     summarizeSiteContentMock.mockReset();
+    requireValidSessionMock.mockReset();
+    requireValidSessionMock.mockResolvedValue({
+      ok: true,
+      identity: { id: "user-1", supabase: {} },
+      isSignedIn: true,
+    });
     summarizeSiteContentMock.mockResolvedValue({ byId: {}, briefing: null, aiUsed: false });
   });
 
@@ -92,5 +107,56 @@ describe("custom news route", () => {
     expect(json.success).toBe(false);
     expect(json.articles).toEqual([]);
     expect(json.reason).toBe("최신 글 목록을 찾지 못했습니다.");
+  });
+
+  it("rejects unauthenticated requests with 401", async () => {
+    requireValidSessionMock.mockResolvedValue({
+      ok: false,
+      response: NextResponse.json({ error: "unauthorized" }, { status: 401 }),
+    });
+    const response = await POST(
+      new NextRequest("http://localhost/api/news/custom", {
+        method: "POST",
+        body: JSON.stringify({ url: "https://example.com/" }),
+      })
+    );
+    expect(response.status).toBe(401);
+  });
+
+  it("serves local summaries to guests without calling paid Gemini AI", async () => {
+    requireValidSessionMock.mockResolvedValue({
+      ok: true,
+      identity: { id: "guest@coffeetide.dongple.kr" },
+      isSignedIn: false,
+    });
+    collectSiteContentMock.mockResolvedValue({
+      ok: true,
+      siteName: "요즘IT",
+      autoSiteName: "요즘IT",
+      url: "https://yozm.wishket.com/magazine/",
+      feedUrl: "https://yozm.wishket.com/magazine/feed/",
+      strategy: "feed",
+      isVideo: false,
+      items: [
+        {
+          title: "테스트 기사 제목입니다",
+          url: "https://yozm.wishket.com/magazine/detail/1/",
+          date: "12.10",
+          text: "충분히 긴 본문 텍스트입니다. 게스트 모드에서도 RSS 수집과 로컬 추출 요약은 정상 동작해야 합니다. 유료 Gemini API만 호출하지 않습니다.",
+          depth: "full",
+        },
+      ],
+    });
+    const response = await POST(
+      new NextRequest("http://localhost/api/news/custom", {
+        method: "POST",
+        body: JSON.stringify({ url: "https://yozm.wishket.com/magazine/", refresh: true }),
+      })
+    );
+    const json = await response.json();
+    expect(response.status).toBe(200);
+    expect(json.success).toBe(true);
+    expect(json.aiUsed).toBe(false);
+    expect(summarizeSiteContentMock).not.toHaveBeenCalled();
   });
 });

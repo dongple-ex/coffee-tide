@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
-import { readSession, unauthorized } from "@/lib/auth/cookies";
+import { requireSignedInUser } from "@/lib/auth/apiGuard";
 import {
   loadLocalToolRegistry,
   localToolExecutionDisabled,
@@ -18,7 +18,7 @@ export const runtime = "nodejs";
 interface ApprovalRecord {
   toolId: string;
   inputJson: string;
-  sessionCreatedAt: string;
+  userId: string;
   expiresAt: number;
 }
 
@@ -54,8 +54,8 @@ function stableInputJson(input: Record<string, unknown>): string {
 }
 
 export async function GET() {
-  const session = await readSession();
-  if (!session) return unauthorized();
+  const auth = await requireSignedInUser();
+  if (!auth.ok) return auth.response;
   if (localToolExecutionDisabled()) return unavailableResponse();
 
   try {
@@ -72,8 +72,8 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
-  const session = await readSession();
-  if (!session) return unauthorized();
+  const auth = await requireSignedInUser();
+  if (!auth.ok) return auth.response;
   if (localToolExecutionDisabled()) return unavailableResponse();
 
   try {
@@ -96,7 +96,7 @@ export async function POST(request: Request) {
       approvals.set(approvalToken, {
         toolId,
         inputJson,
-        sessionCreatedAt: session.createdAt,
+        userId: auth.user.id,
         expiresAt: Date.now() + APPROVAL_TTL_MS,
       });
       return NextResponse.json({ success: true, preview, approvalToken, expiresInSeconds: 300 });
@@ -111,7 +111,7 @@ export async function POST(request: Request) {
         !approval ||
         approval.toolId !== toolId ||
         approval.inputJson !== inputJson ||
-        approval.sessionCreatedAt !== session.createdAt
+        approval.userId !== auth.user.id
       ) {
         return NextResponse.json(
           { error: "실행 승인이 없거나 만료되었습니다. 미리보기를 다시 확인해 주세요." },

@@ -1,8 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
+import { rateLimitScopeKey, requireValidSession } from "@/lib/auth/apiGuard";
 import { fetchThreadsChannel } from "@/lib/threads/server";
 import { ThreadsApiResponse, ThreadsChannel } from "@/lib/types/threads";
+import { isApiRateLimited } from "@/lib/youtube/rateLimit";
 
 export async function GET(request: NextRequest) {
+  const auth = await requireValidSession();
+  if (!auth.ok) return auth.response;
+  if (isApiRateLimited(rateLimitScopeKey(request, auth.identity), "threads-bundle", 15)) {
+    return NextResponse.json<ThreadsApiResponse>(
+      { success: false, channels: [], error: "요청이 너무 많습니다. 잠시 후 다시 시도해 주세요." },
+      { status: 429, headers: { "Retry-After": "60" } }
+    );
+  }
   const { searchParams } = new URL(request.url);
   const rawUsernames = searchParams.get("usernames") || searchParams.get("username") || "zuck,openai";
 

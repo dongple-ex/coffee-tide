@@ -6,6 +6,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { buildFetchers, connectionState, isMockMode } from "@/lib/adapters/factory";
+import { ImapAuthError } from "@/lib/adapters/imapMail";
 import { AuthExpiredError } from "@/lib/adapters/outlook";
 import { ObsidianAdapter } from "@/lib/adapters/obsidian";
 import { classifyTasks } from "@/lib/ai/gemini";
@@ -20,7 +21,15 @@ import { REFRESH_WINDOW_MS, refreshChannel } from "@/lib/auth/refresh";
 import { SessionData } from "@/lib/auth/session";
 import { UnifiedData } from "@/lib/types/unified";
 
-type Channel = "outlook" | "google" | "notion" | "obsidian" | "local_doc" | "llm";
+type Channel =
+  | "outlook"
+  | "google"
+  | "naver"
+  | "kakao"
+  | "notion"
+  | "obsidian"
+  | "local_doc"
+  | "llm";
 
 export async function GET(request: NextRequest) {
   let session = await readSessionWithIntegrations();
@@ -55,7 +64,17 @@ export async function GET(request: NextRequest) {
     return fetcher();
   }
 
-  const channels: Channel[] = ["outlook", "google", "notion", "obsidian", "local_doc", "llm"];
+  const channels: Channel[] = [
+    "outlook",
+    "google",
+    "naver",
+    "kakao",
+    "notion",
+    "obsidian",
+    "local_doc",
+    "llm",
+  ];
+  const imapAuthFailed = new Set<"naver" | "kakao">();
   const collected = await Promise.all(
     channels.map(async (channel) => {
       try {
@@ -95,6 +114,11 @@ export async function GET(request: NextRequest) {
           errors[channel] = "재연동이 필요합니다";
           return [];
         }
+        if (err instanceof ImapAuthError) {
+          imapAuthFailed.add(err.provider);
+          errors[err.provider] = "로그인에 실패했습니다 — IMAP 사용 설정과 앱 비밀번호를 확인해 주세요";
+          return [];
+        }
         errors[channel] = err instanceof Error ? err.message : "수집 실패";
         return [];
       }
@@ -126,6 +150,7 @@ export async function GET(request: NextRequest) {
   const connections = connectionState(session);
   if (errors.outlook) connections.outlook = false;
   if (errors.google) connections.google = false;
+  for (const provider of imapAuthFailed) connections[provider] = false;
 
   const res = NextResponse.json({
     mails: classified,

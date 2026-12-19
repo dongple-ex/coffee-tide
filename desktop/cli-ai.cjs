@@ -32,6 +32,11 @@ function resolveExecutable(provider, explicit, { platform = process.platform, en
     if (!path.isAbsolute(explicit) || (platform === 'win32' && !/\.exe$/i.test(explicit))) {
       throw new CliAiError('네이티브 실행 파일의 절대 경로를 지정해 주세요. Windows에서는 .exe 파일만 지원합니다.');
     }
+    const base = path.basename(explicit).toLowerCase();
+    const expected = platform === 'win32' ? `${name}.exe` : name;
+    if (base !== expected) {
+      throw new CliAiError(`지정한 실행 파일은 ${expected}여야 합니다.`);
+    }
     candidates.push(explicit);
   } else {
     if (platform === 'win32') {

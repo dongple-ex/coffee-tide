@@ -2,7 +2,11 @@
 
 import { execFile } from "node:child_process";
 import { NextResponse } from "next/server";
-import { readSession, unauthorized } from "@/lib/auth/cookies";
+import {
+  isLocalDesktopOnlyDisabled,
+  localOnlyDisabledResponse,
+  requireSignedInUser,
+} from "@/lib/auth/apiGuard";
 
 const PS_SCRIPT = `
 Add-Type -AssemblyName System.Windows.Forms
@@ -12,8 +16,11 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Ou
 `;
 
 export async function GET() {
-  const session = await readSession();
-  if (!session) return unauthorized();
+  const auth = await requireSignedInUser();
+  if (!auth.ok) return auth.response;
+  if (isLocalDesktopOnlyDisabled()) {
+    return localOnlyDisabledResponse();
+  }
 
   if (process.platform !== "win32") {
     return NextResponse.json(

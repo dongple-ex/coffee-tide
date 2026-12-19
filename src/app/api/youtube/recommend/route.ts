@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import type { ContextualRecommendation } from "@/lib/types/youtube";
+import { rateLimitScopeKey, requireValidSession } from "@/lib/auth/apiGuard";
 import { DEFAULT_YOUTUBE_BUNDLES } from "@/lib/youtube/presets";
 import { fetchYouTubeChannelVideos } from "@/lib/youtube/server";
 import { isYouTubeRequestRateLimited } from "@/lib/youtube/rateLimit";
@@ -75,7 +76,9 @@ function recommendationForHour(hour: number): RecommendationCopy {
 }
 
 export async function GET(req: NextRequest) {
-  if (isYouTubeRequestRateLimited(req, "youtube-recommend", 20)) {
+  const auth = await requireValidSession();
+  if (!auth.ok) return auth.response;
+  if (isYouTubeRequestRateLimited(req, "youtube-recommend", 20, 60_000, rateLimitScopeKey(req, auth.identity))) {
     return NextResponse.json(
       { success: false, reason: "요청이 너무 많습니다. 잠시 후 다시 시도해 주세요." },
       { status: 429, headers: { "Retry-After": "60" } }

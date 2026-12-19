@@ -11,6 +11,40 @@ const UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36";
 
 export const DEFAULT_TIMEOUT_MS = 8000;
+export const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
+
+async function readResponseTextWithLimit(
+  res: Response,
+  maxBytes: number
+): Promise<string | null> {
+  const declaredLength = Number(res.headers.get("content-length") ?? 0);
+  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+    await res.body?.cancel().catch(() => {});
+    return null;
+  }
+  if (!res.body) {
+    const text = await res.text();
+    return Buffer.byteLength(text, "utf8") <= maxBytes ? text : null;
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return null;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
 
 export interface FetchedPage {
   ok: boolean;
@@ -57,8 +91,15 @@ export async function fetchPage(
       }
 
       const contentType = res.headers.get("content-type") || "";
-      const text = res.ok ? await res.text() : "";
-      return { ok: res.ok, status: res.status, text, contentType, finalUrl: current.href };
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => {});
+        return { ok: false, status: res.status, text: "", contentType, finalUrl: current.href };
+      }
+      const text = await readResponseTextWithLimit(res, MAX_RESPONSE_BYTES);
+      if (text === null) {
+        return { ok: false, status: res.status, text: "", contentType, finalUrl: current.href };
+      }
+      return { ok: true, status: res.status, text, contentType, finalUrl: current.href };
     }
 
     return { ok: false, status: 0, text: "", contentType: "", finalUrl: current.href };

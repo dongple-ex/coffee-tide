@@ -1,6 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { execFile } from "node:child_process";
 import path from "node:path";
+import {
+  isLocalDesktopOnlyDisabled,
+  localOnlyDisabledResponse,
+  requireSignedInUser,
+} from "@/lib/auth/apiGuard";
 
 export function validateWindowPayload(body: unknown): { ok: true; action: "minimize" | "restore"; marker: string } | { ok: false; error: string } {
   if (!body || typeof body !== "object") {
@@ -46,6 +51,11 @@ export function executeWindowControl(action: "minimize" | "restore", marker: str
 }
 
 export async function POST(req: NextRequest) {
+  const auth = await requireSignedInUser();
+  if (!auth.ok) return auth.response;
+  if (isLocalDesktopOnlyDisabled()) {
+    return localOnlyDisabledResponse();
+  }
   try {
     const body = await req.json();
     const validated = validateWindowPayload(body);

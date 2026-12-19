@@ -66,8 +66,8 @@ function createBridge({ origin, port = 47381, onState = () => {}, onPair = () =>
     res.setHeader('Cache-Control', 'no-store');
     const reqOrigin = req.headers.origin || '';
     const isLocalhost = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(reqOrigin);
-    const isVercel = /\.vercel\.app$/.test(reqOrigin) || /^https:\/\/coffee-tide\.dongple\.kr$/.test(reqOrigin);
-    if ((reqOrigin !== origin && !isLocalhost && !isVercel) || !['127.0.0.1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress)) {
+    const isAllowedProd = /^https:\/\/coffee-tide\.dongple\.kr$/.test(reqOrigin) || /^https:\/\/coffee-?tide(?:-[a-z0-9-]+)?\.vercel\.app$/i.test(reqOrigin);
+    if ((reqOrigin !== origin && !isLocalhost && !isAllowedProd) || !['127.0.0.1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress)) {
       res.writeHead(403).end(); return;
     }
     res.setHeader('Access-Control-Allow-Origin', reqOrigin);
