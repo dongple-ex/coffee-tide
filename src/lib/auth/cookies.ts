@@ -8,6 +8,7 @@
 
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
+import { restoreImapCookies, rollImapCookies } from "./imapCookies";
 import {
   SESSION_COOKIE,
   SESSION_EXPIRY_COOKIE,
@@ -46,11 +47,12 @@ export async function readSession(): Promise<SessionData | null> {
     if (!part) break;
     raw += part;
   }
-  return decryptSession(raw);
+  const session = decryptSession(raw);
+  return session ? restoreImapCookies(jar, session) : null;
 }
 
 export function writeSession<T extends NextResponse>(res: T, session: SessionData): T {
-  const chunks = splitSessionValue(encryptSession(session));
+  const chunks = splitSessionValue(encryptSession(rollImapCookies(res, session)));
   if (chunks.length > MAX_SESSION_CHUNKS) {
     // 상한 초과 저장은 어차피 읽기에서 복호화가 깨진다 — 조용히 잘리기 전에 명시적으로 실패
     throw new Error(
@@ -71,7 +73,12 @@ export function writeSession<T extends NextResponse>(res: T, session: SessionDat
   return res;
 }
 
-export function clearSession<T extends NextResponse>(res: T): T {
+export async function clearSession<T extends NextResponse>(res: T): Promise<T> {
+  for (const { name } of (await cookies()).getAll()) {
+    if (name.startsWith("ct_imap_")) {
+      res.cookies.delete(name);
+    }
+  }
   for (let i = 0; i < MAX_SESSION_CHUNKS; i++) {
     res.cookies.set(chunkName(i), "", { path: "/", maxAge: 0 });
   }

@@ -1609,21 +1609,37 @@ export default function Home() {
 
 
   // ── 서버 동기화 ──────────────────────────────
+  const mailRequestIdRef = useRef(0);
+  const mailChangeRef = useRef(0);
+  const lastDiagnosedMailRequestRef = useRef(0);
   const fetchMails = useCallback(async (silent = false, limitOverride?: number): Promise<MailsResponse | null> => {
+    const requestId = ++mailRequestIdRef.current;
     try {
       const limitToUse = limitOverride ?? fetchLimit;
       const res = await fetch(`/api/mails?limit=${limitToUse}`);
+      if (requestId !== mailRequestIdRef.current) {
+        return null;
+      }
       if (res.status === 401) {
         // 사용 중(silent 폴링) 세션 만료는 화면을 유지한 채 배너로 안내 — 작성 중인 내용을 지키기 위함
-        if (silent) setSessionExpired(true);
-        else setPhase("landing");
+        if (silent) {
+          setSessionExpired(true);
+          setPhase((phase) => phase === "loading" ? "landing" : phase);
+        } else {
+          setPhase("landing");
+        }
         return null;
       }
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = (await res.json()) as MailsResponse;
+      if (requestId !== mailRequestIdRef.current) {
+        return null;
+      }
       setServerMails(data.mails);
-      setConnections(data.connections);
-      setErrors(data.errors);
+      if (requestId > lastDiagnosedMailRequestRef.current) {
+        setConnections(data.connections);
+        setErrors(data.errors);
+      }
       setAiError(Boolean(data.ai_error));
       setSessionExpired(false);
       setFetchFailed(false);
@@ -1633,12 +1649,15 @@ export default function Home() {
       // 브라우저 폴더 항목(bfs-)은 scanBrowser에서 별도 정리)
       const validIds = new Set(data.mails.map((m) => m.id));
       setDismissed((prev) => {
-        const next = prev.filter((id) => validIds.has(id) || id.startsWith(BROWSER_ID_PREFIX));
+        const next = prev.filter((id) => validIds.has(id) || id.startsWith(BROWSER_ID_PREFIX) || /^(naver|kakao)-\d+-\d+$/.test(id));
         if (next.length !== prev.length) saveLS(LS_DISMISSED, next);
         return next;
       });
       return data;
     } catch {
+      if (requestId !== mailRequestIdRef.current) {
+        return null;
+      }
       // 원칙 4(부분 실패 허용): 수집 API가 죽어도 무연동 기능(직접 추가·붙여넣기·바리스타)은 막지 않는다.
       // 401은 위에서 처리 — 여기 오는 실패는 네트워크/서버 오류이므로 대시보드로 진입시키고 배너로 알린다.
       setFetchFailed(true);
@@ -3043,6 +3062,7 @@ export default function Home() {
 
     if (trackGlobalBusy) setCopilotBusy(true);
     try {
+      const mailChange = mailChangeRef.current;
       const res = await requestAiJob("/api/copilot", {
             question,
             items: merged.filter((i) => i.status !== "completed"),
@@ -3071,12 +3091,16 @@ export default function Home() {
       if (typeof json.conversation_feature_active === "boolean") {
         setConversationRuntimeActive(json.conversation_feature_active);
       }
-      if (json.connections) {
-        setConnections(json.connections);
+      if (json.connections && mailChange === mailChangeRef.current) {
+        lastDiagnosedMailRequestRef.current = mailRequestIdRef.current;
+        const diagnosed = json.connections;
+        setConnections((previous) => previous?.mock ? { ...diagnosed, mock: true } : diagnosed);
         setErrors((previous) => {
           const next = { ...previous };
           delete next.google;
           delete next.outlook;
+          delete next.naver;
+          delete next.kakao;
           delete next.notion;
           Object.assign(next, json.connection_errors);
           return Object.keys(next).length ? next : undefined;
@@ -3377,11 +3401,21 @@ export default function Home() {
   }
 
   async function disconnect(route: string, method: "POST" | "DELETE" = "POST") {
-    await fetch(`/api/auth/${route}`, {
-      method,
-      headers: { "Content-Type": "application/json" },
-      body: method === "POST" ? JSON.stringify({ action: "disconnect" }) : undefined,
-    });
+    try {
+      const res = await fetch(`/api/auth/${route}`, {
+        method,
+        headers: { "Content-Type": "application/json" },
+        body: method === "POST" ? JSON.stringify({ action: "disconnect" }) : undefined,
+      });
+      if (!res.ok) {
+        showToast("연결을 해제하지 못했습니다. 잠시 후 다시 시도해 주세요.");
+        return;
+      }
+    } catch {
+      showToast("연결 해제 결과를 확인하지 못했습니다. 네트워크를 확인하고 다시 시도해 주세요.");
+      return;
+    }
+    mailChangeRef.current++;
     showToast("연결을 풀어뒀어요. 언제든 다시 부르세요.");
     void fetchMails(true);
   }
@@ -3420,6 +3454,7 @@ export default function Home() {
       showToast(json.error ?? `앗, ${label} 연결이 잘 안 됐어요. 잠시 후 다시 시도해 주세요.`);
       return false;
     }
+    mailChangeRef.current++;
     showToast(`${label} 연결 완료! 받은 메일을 챙겨올게요.`);
     void fetchMails(true);
     return true;
@@ -4576,6 +4611,8 @@ export default function Home() {
             try {
               await fetch("/api/auth/signout", { method: "POST" });
             } catch {}
+            mailChangeRef.current++;
+            mailRequestIdRef.current++;
             setAuthUserEmail(undefined);
             cloudHydratedScopeRef.current = null;
             cloudHydrationStartedScopeRef.current = null;
@@ -4726,7 +4763,7 @@ export default function Home() {
           browserDocs={browserDocs}
           browserLlm={browserLlm}
           browserNeedsPermission={browserNeedsPermission}
-          onDisconnect={(route, method) => void disconnect(route, method as "POST" | "DELETE" | undefined)}
+          onDisconnect={disconnect}
           onConnectPath={(route, path) => void connectPath(route, path)}
           onConnectNotion={connectNotion}
           onConnectMail={connectMail}

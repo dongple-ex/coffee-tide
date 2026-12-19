@@ -34,6 +34,15 @@ export type TaskActionResult =
   | TaskActionAmbiguous
   | TaskActionNotFound;
 
+function missingReplyBody(keyword: string): TaskActionNotFound {
+  return {
+    status: "not_found",
+    type: "reply_draft",
+    keyword,
+    replyText: "메일 본문이 없어 답장 초안을 만들 수 없습니다. 원문을 확인해 주세요.",
+  };
+}
+
 /**
  * 일감/업무 명칭 끝에 붙은 불필요한 조사 및 수식어를 깔끔하게 제거하여 정밀한 검색 키워드를 반환합니다.
  * (예: "주간 업무 보고서 건" -> "주간 업무 보고서", "김 대리 메일에" -> "김 대리")
@@ -136,6 +145,9 @@ export function parseTaskActionIntent(
       if (!item || (pending.type !== "reply_draft" && (item.status === "completed" || item.status === "dismissed"))) {
         return { status: "not_found", type: pending.type, keyword: trimmed, replyText: "선택한 후보가 없거나 상태가 바뀌었습니다. 업무 제목을 포함해 다시 요청해 주세요." };
       }
+      if (pending.type === "reply_draft" && !item.content?.trim()) {
+        return missingReplyBody(item.title);
+      }
       return { ...pending, status: "success", item, keyword: item.title, replyText: `선택한 업무: ${item.title}` };
     }
   }
@@ -206,6 +218,9 @@ export function parseTaskActionIntent(
 
     if (matched.length === 1) {
       const item = matched[0];
+      if (!item.content?.trim()) {
+        return missingReplyBody(cleanKey);
+      }
       return {
         status: "success",
         type: "reply_draft",

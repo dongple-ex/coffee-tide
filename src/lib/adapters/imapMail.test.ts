@@ -4,8 +4,8 @@
 import net from "node:net";
 import type { AddressInfo } from "node:net";
 import { ImapFlow } from "imapflow";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { ImapAuthError, ImapClientFactory, ImapMailAdapter, pickTextPart } from "./imapMail";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ImapAuthError, ImapConnectOptions, ImapMailAdapter, pickTextPart } from "./imapMail";
 
 const PASSWORD = "app-password";
 const EUC_KR_HELLO = Buffer.from([0xbe, 0xc8, 0xb3, 0xe7, 0xc7, 0xcf, 0xbc, 0xbc, 0xbf, 0xe4]); // 안녕하세요
@@ -152,7 +152,7 @@ function startFakeImapServer(commands: string[]) {
 describe("ImapMailAdapter (가짜 IMAP 서버)", () => {
   let commands: string[];
   let fake: Awaited<ReturnType<typeof startFakeImapServer>>;
-  let factory: ImapClientFactory;
+  let factory: (options: ImapConnectOptions) => ImapFlow;
 
   beforeEach(async () => {
     commands = [];
@@ -180,7 +180,7 @@ describe("ImapMailAdapter (가짜 IMAP 서버)", () => {
 
     expect(items).toEqual([
       {
-        id: "naver-777-11",
+        id: "naver-78f1d37f1700f928257c6ea24e38ed73-777-11",
         source: "naver",
         title: "견적 회신",
         content: "안녕하세요",
@@ -190,7 +190,7 @@ describe("ImapMailAdapter (가짜 IMAP 서버)", () => {
         status: "pending",
       },
       {
-        id: "naver-777-10",
+        id: "naver-78f1d37f1700f928257c6ea24e38ed73-777-10",
         source: "naver",
         title: "Plain subject",
         content: "Hello 커피",
@@ -212,9 +212,58 @@ describe("ImapMailAdapter (가짜 IMAP 서버)", () => {
 
     const items = await adapter.fetchRecent(1, new Date("2026-12-05T00:00:00Z"));
 
-    expect(items.map((item) => item.id)).toEqual(["kakao-777-11"]);
+    expect(items.map((item) => item.id)).toEqual(["kakao-3d34e075c65fe9ac3c3009e4427bd84c-777-11"]);
     expect(items[0].url).toBe("https://mail.kakao.com/");
     expect(commands.filter((c) => /^UID FETCH 10\b/i.test(c))).toEqual([]);
+  });
+
+  it("같은 계정의 로그인 형식만 달라지면 ID를 유지하고 계정을 바꾸면 구분한다", async () => {
+    const firstId = async (user: string) => {
+      const adapter = new ImapMailAdapter("naver", { user, password: PASSWORD }, factory);
+      const [message] = await adapter.fetchRecent(1, new Date("2026-12-05T00:00:00Z"));
+      return message.id;
+    };
+    const localId = await firstId("barista");
+    expect(await firstId("Barista@naver.com")).toBe(localId);
+    expect(await firstId("other@naver.com")).not.toBe(localId);
+    expect(localId).not.toContain("barista");
+  });
+
+  it("로그인 뒤 발생한 소켓 오류를 호출자에게 전달하고 연결과 리스너를 정리한다", async () => {
+    const credentials = { user: "barista", password: PASSWORD };
+    const client = factory({ provider: "naver", ...credentials });
+    const error = new Error("Socket timeout");
+    const observed = vi.fn();
+    client.on("error", observed);
+    client.once("mailboxOpen", () => queueMicrotask(() => client.emit("error", error)));
+    const adapter = new ImapMailAdapter("naver", credentials, () => client);
+
+    await expect(adapter.fetchRecent(1, new Date())).rejects.toBe(error);
+    expect(observed).toHaveBeenCalledWith(error);
+    expect(client.usable).toBe(false);
+    expect(client.listeners("error")).toEqual([observed]);
+  });
+
+  it("서버의 검색 거절을 빈 메일함과 구분한다", async () => {
+    const credentials = { user: "barista", password: PASSWORD };
+    const client = factory({ provider: "naver", ...credentials });
+    vi.spyOn(client, "search").mockResolvedValue(false);
+    const adapter = new ImapMailAdapter("naver", credentials, () => client);
+
+    await expect(adapter.fetchRecent(1, new Date())).rejects.toThrow(/검색/);
+    expect(client.usable).toBe(false);
+    expect(commands.some((command) => command.startsWith("UID FETCH"))).toBe(false);
+  });
+
+  it("검색에 성공한 빈 메일함은 빈 배열을 돌려준다", async () => {
+    const credentials = { user: "barista", password: PASSWORD };
+    const client = factory({ provider: "naver", ...credentials });
+    vi.spyOn(client, "search").mockResolvedValue([]);
+    const adapter = new ImapMailAdapter("naver", credentials, () => client);
+
+    await expect(adapter.fetchRecent(1, new Date())).resolves.toEqual([]);
+    expect(client.usable).toBe(false);
+    expect(commands.at(-1)).toBe("LOGOUT");
   });
 
   it("verify는 로그인만 확인하고 메일함을 열지 않는다", async () => {
@@ -254,6 +303,23 @@ describe("pickTextPart", () => {
         ],
       })
     ).toEqual({ part: "2", html: true });
+  });
+
+  it.each(["attachment", "inline", undefined])("중첩 메일(%s)의 텍스트를 원래 HTML 본문보다 우선하지 않는다", (disposition) => {
+    expect(
+      pickTextPart({
+        type: "multipart/mixed",
+        childNodes: [
+          { part: "1", type: "text/html" },
+          {
+            part: "2",
+            type: "message/rfc822",
+            disposition,
+            childNodes: [{ part: "2", type: "text/plain" }],
+          },
+        ],
+      })
+    ).toEqual({ part: "1", html: true });
   });
 
   it("단일 파트 메일은 파트 번호 1을 쓴다", () => {

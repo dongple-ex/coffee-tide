@@ -39,6 +39,12 @@ function render(connections: ConnectionState, outlookError?: string) {
   );
 }
 
+it("샘플 모드를 두 메일 카드에 전달한다", () => {
+  const html = render({ ...DISCONNECTED, mock: true, naver: true, kakao: true });
+
+  expect(html.match(/샘플 데이터/g)).toHaveLength(2);
+});
+
 describe("ConnectionsSection — Outlook card", () => {
   it("offers the connect link while Outlook is not connected", () => {
     const html = render(DISCONNECTED);

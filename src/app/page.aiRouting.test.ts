@@ -24,6 +24,7 @@ function fixture(provider?: string, connected = false) {
     copilotInput: "합성 질문", copilotMessages: [], copilotBusy: false,
     taskActionBusyRef: { current: false }, voiceChatActiveRef: { current: false },
     terminalScopeRef: { current: "test" }, userScope: "test",
+    mailChangeRef: { current: 0 },
     pendingTaskActions: { current: new Map() }, appShortcuts: [], merged: [],
     sparkEnabled: false, pushEndpoint: undefined,
     setWelcomeCardCollapsed: vi.fn(), setCopilotInput: vi.fn(), setCopilotMessages: vi.fn(),

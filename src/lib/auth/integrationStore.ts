@@ -52,6 +52,7 @@ type IntegrationCredentials =
   | ImapMailStoredCredentials;
 
 const TABLE = "user_integrations";
+const integrationOwners = new WeakMap<SessionData, string>();
 
 function credentialsFromSession(
   provider: IntegrationProvider,
@@ -146,22 +147,41 @@ export async function storeIntegrationForCurrentUser(
   return (await storeIntegrationWithStatus(provider, credentials)) === "stored";
 }
 
-export async function deleteIntegrationForCurrentUser(
-  provider: IntegrationProvider
-): Promise<boolean> {
-  const userId = await authenticatedUserId();
+export async function deleteIntegrationWithStatus(
+  provider: IntegrationProvider,
+  session?: SessionData
+): Promise<"deleted" | "unavailable" | "rejected"> {
+  const owner = session && integrationOwners.get(session);
+  const unavailable = owner ? "rejected" : "unavailable";
+  const supabase = await createServerSupabaseClient();
+  if (!supabase) {
+    return unavailable;
+  }
+  const { data: { user }, error: authError } = await supabase.auth.getUser();
+  if ((owner && user?.id !== owner) || (authError && authError.name !== "AuthSessionMissingError")) {
+    return "rejected";
+  }
   const admin = createAdminSupabaseClient();
-  if (!userId || !admin) return false;
+  if (!user || !admin) {
+    return unavailable;
+  }
+  const userId = user.id;
   const { error } = await admin
     .from(TABLE)
     .delete()
     .eq("user_id", userId)
     .eq("provider", provider);
   if (error) {
-    console.error(`[integrationStore] ${provider} 삭제 실패`, error.message);
-    return false;
+    console.error(`[integrationStore] ${provider} 삭제 실패`, error.code);
+    return error.code === "42P01" || error.code === "PGRST205" ? unavailable : "rejected";
   }
-  return true;
+  return "deleted";
+}
+
+export async function deleteIntegrationForCurrentUser(
+  provider: IntegrationProvider
+): Promise<boolean> {
+  return (await deleteIntegrationWithStatus(provider)) === "deleted";
 }
 
 export async function readSessionWithIntegrations(): Promise<SessionData | null> {
@@ -197,6 +217,7 @@ export async function readSessionWithIntegrations(): Promise<SessionData | null>
     );
     if (credentials) merged = { ...merged, ...credentials };
   }
+  integrationOwners.set(merged, user.id);
   return merged;
 }
 

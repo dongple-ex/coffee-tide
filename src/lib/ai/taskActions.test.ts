@@ -168,6 +168,30 @@ describe("taskActions", () => {
   });
 
   describe("parseTaskActionIntent - 답장 초안 (reply_draft)", () => {
+    it.each(["naver", "kakao"] as const)("%s 본문이 비어 있으면 다른 메일로 대체하지 않는다", source => {
+      const item = { ...mockItems[3], source, title: "견적 요청", content: " \n" };
+      const other = { ...item, id: "mail-2", title: "추가 견적 요청", content: "본문" };
+      const result = parseTaskActionIntent("견적 요청에 답장 써줘", [item, other]);
+      expect(result?.status).toBe("not_found");
+      expect(result?.replyText).toContain("본문");
+    });
+
+    it("답장 후보를 고를 때도 현재 메일 본문을 확인한다", () => {
+      const items: UnifiedData[] = [
+        { ...mockItems[3], source: "naver", title: "견적 요청" },
+        { ...mockItems[3], source: "kakao", id: "mail-2", title: "견적 회신" },
+      ];
+      const pending = parseTaskActionIntent("견적에 답장 써줘", items);
+      if (pending?.status !== "ambiguous") {
+        throw new Error("expected draft candidates");
+      }
+      const updated = [{ ...items[0], content: "" }, items[1]];
+      const result = parseTaskActionIntent("1번", updated, pending);
+      expect(result?.status).toBe("not_found");
+      expect(result?.replyText).toContain("본문");
+      expect(parseTaskActionIntent("2번", updated, pending)?.status).toBe("success");
+    });
+
     it("메일 답장 요청을 감지하고 대상을 식별한다", () => {
       const res = parseTaskActionIntent(
         "김 대리 메일에 오늘 중으로 검토하겠다고 답장 써줘",

@@ -4,6 +4,8 @@ import { generateCopilotReply } from "@/lib/ai/copilotService";
 import { buildSparkAutonomousBriefing } from "@/lib/ai/fallbackEngine";
 import { CopilotUserConfig } from "@/lib/ai/harness";
 import { unauthorized } from "@/lib/auth/cookies";
+import { setImapRetryPaused } from "@/lib/auth/imapRetry";
+import { IMAP_MAIL_PROVIDER_IDS } from "@/lib/mail/imapMailProviders";
 import { diagnoseConnections } from "@/lib/auth/connectionDiagnostics";
 import {
   readSessionWithIntegrations,
@@ -246,6 +248,15 @@ export async function POST(request: NextRequest) {
       connection_errors: diagnostic.errors,
       connection_diagnostic: true,
     });
+    for (const provider of IMAP_MAIL_PROVIDER_IDS) {
+      const connected = diagnostic.connections[provider];
+      const failed = Boolean(diagnostic.errors?.[provider]);
+      if (!connected && failed) {
+        setImapRetryPaused(request, response, session, provider, true);
+      } else if (connected && !failed) {
+        setImapRetryPaused(request, response, session, provider, false);
+      }
+    }
     return writeSessionForCurrentUser(
       response,
       diagnostic.session,

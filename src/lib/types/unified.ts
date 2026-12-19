@@ -58,6 +58,7 @@ export interface UnifiedData {
 }
 
 export interface ConnectionState {
+  mock?: boolean;
   google: boolean;
   outlook: boolean;
   naver: boolean;

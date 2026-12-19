@@ -57,6 +57,12 @@ describe("buildFetchers — 네이버·카카오 메일", () => {
     expect(JSON.stringify(state)).not.toContain("app-password");
   });
 
+  it("샘플 연결 상태에만 mock 표시를 포함한다", () => {
+    expect(connectionState(NAVER)).not.toMatchObject({ mock: true });
+    vi.stubEnv("MOCK_MODE", "true");
+    expect(connectionState(NAVER)).toMatchObject({ mock: true, naver: true, kakao: true });
+  });
+
   it("Mock 모드에서는 실제 접속 없이 샘플 메일을 돌려준다", async () => {
     vi.stubEnv("MOCK_MODE", "true");
 
