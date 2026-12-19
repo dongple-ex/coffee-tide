@@ -2,7 +2,7 @@
  * 사용자에게 표시하는 coffeeTide 버전 — 설정 화면 및 What's New 모달에 노출된다.
  * 릴리스 시 package.json과 함께 갱신할 것. (version.test.ts에서 동기화 검증)
  */
-export const APP_VERSION = "v1.2.14";
+export const APP_VERSION = "v1.2.15";
 
 export const LS_LAST_SEEN_VERSION = "coffeetide_last_seen_version";
 
@@ -21,6 +21,34 @@ export interface ReleaseNote {
 }
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: "v1.2.15",
+    date: "2026-12-19",
+    title: "네이버 메일과 카카오메일 연동",
+    summary: "설정의 ‘서비스 연동’에서 네이버 메일이나 카카오메일을 연결하면 받은편지함을 읽기 전용으로 불러옵니다.",
+    items: [
+      {
+        type: "feat",
+        title: "받은편지함 연결",
+        description: "메일 서비스에서 IMAP을 켜고 아이디 또는 메일 주소와 앱 비밀번호를 입력하세요. 네이버는 2단계 인증을 켠 뒤 보안설정에서 ‘애플리케이션 비밀번호’를 발급받아야 합니다. 일반 로그인 비밀번호는 입력하지 마세요.",
+      },
+      {
+        type: "feat",
+        title: "메일 본문으로 답장 초안 만들기",
+        description: "메일 카드에서 ‘AI 답장 초안’을 누르면 본문을 바탕으로 답장을 작성합니다. 초안은 임시보관함에 저장되지 않으니 검토한 뒤 메일에 복사해 주세요.",
+      },
+      {
+        type: "enhance",
+        title: "인증 실패 시 재연동",
+        description: "로그인에 실패하면 해당 계정의 자동 수집을 5분간 멈춥니다. 기다리지 않고 설정에서 바로 재연동하거나 연결을 해제할 수 있습니다.",
+      },
+      {
+        type: "fix",
+        title: "계정 변경과 연결 해제",
+        description: "계정을 바꿨을 때 이전 계정의 완료 기록이 새 메일에 적용되거나, 해제한 계정이 새로고침 후 다시 나타나던 문제를 고쳤습니다.",
+      },
+    ],
+  },
   {
     version: "v1.2.14",
     date: "2026-11-30",
