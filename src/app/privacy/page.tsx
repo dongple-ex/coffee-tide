@@ -81,9 +81,14 @@ export default function PrivacyPage() {
             <li>기상청·공공데이터포털(TAGO)·BigDataCloud: 절삭된 위치 좌표 또는 정류소 코드 기반 날씨·버스 도착정보 조회</li>
             <li>Microsoft Edge TTS: 사용자가 음성 재생을 요청한 텍스트의 음성 합성</li>
             <li>사용자가 직접 등록한 공개 웹사이트·RSS·YouTube URL: 최신 글·공개 영상 피드 수집</li>
+            <li>
+              YouTube Data API: Google 연동 시 구독 중인 채널 목록(채널 이름·채널 ID·프로필 이미지
+              주소)을 읽기 전용으로 조회해 유튜브 번들의 내 구독 채널을 구성합니다. 가져온 목록은
+              현재 브라우저에 CoffeeTide 로그인 계정과 연동한 Google 계정별로 저장됩니다.
+            </li>
           </ul>
           <p>
-            Google 로그인과 Gmail·Calendar·Drive 연동은 서로 별도이며, 외부 서비스 권한은
+            Google 로그인과 Gmail·Calendar·Drive·YouTube 연동은 서로 별도이며, 외부 서비스 권한은
             설정에서 언제든 해제할 수 있습니다.
           </p>
         </section>

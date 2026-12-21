@@ -23,6 +23,7 @@ export const LS_YOUTUBE_BUNDLES = "ct_youtube_bundles";
 export const LS_YOUTUBE_ACTIVE_BUNDLE = "ct_youtube_active_bundle";
 export const LS_YOUTUBE_HISTORY = "ct_youtube_history";
 export const LS_YOUTUBE_CONTINUITY = "ct_youtube_continuity_v1";
+export const LS_YOUTUBE_SUBSCRIPTION_SYNC = "ct_youtube_subscription_sync";
 export const LS_COMPACT_MODE = "ct_compact_mode";
 export const LS_COMMUTE_TIMETABLES = "ct_commute_timetables";
 export const LS_CANVAS_ENABLED = "ct_exp_canvas_enabled";

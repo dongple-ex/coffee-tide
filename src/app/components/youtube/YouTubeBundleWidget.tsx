@@ -2,8 +2,26 @@
 
 import Image from "next/image";
 import React, { useCallback, useEffect, useId, useRef, useState } from "react";
-import type { YouTubeBundle, YouTubeVideo, YouTubeBundleApiResponse } from "@/lib/types/youtube";
+import type {
+  YouTubeBundle,
+  YouTubeVideo,
+  YouTubeBundleApiResponse,
+  YouTubeSubscriptionsApiResponse,
+} from "@/lib/types/youtube";
 import { DEFAULT_YOUTUBE_BUNDLES } from "@/lib/youtube/presets";
+import {
+  isSubscriptionBundle,
+  mergeSubscriptionBundle,
+  removeSubscriptionBundle,
+  shouldSyncSubscriptions,
+  YOUTUBE_SUBSCRIPTION_BUNDLE_NAME,
+  YOUTUBE_SUBSCRIPTION_SYNC_INTERVAL_MS,
+} from "@/lib/youtube/subscriptionBundle";
+import {
+  readSubscriptions,
+  saveSubscriptions,
+  YOUTUBE_SUBSCRIPTIONS_CHANGED_EVENT,
+} from "@/lib/youtube/subscriptionStorage";
 import {
   loadLS,
   saveLS,
@@ -22,13 +40,15 @@ import styles from "./youTubeBundleWidget.module.css";
 interface YouTubeBundleWidgetProps {
   onNotify?: (msg: string) => void;
   userScope?: string;
+  subscriptionKey?: string;
 }
 
-export function YouTubeBundleWidget({ onNotify, userScope }: YouTubeBundleWidgetProps) {
+export function YouTubeBundleWidget({ onNotify, userScope, subscriptionKey }: YouTubeBundleWidgetProps) {
   const tabPanelId = useId();
   const [bundles, setBundles] = useState<YouTubeBundle[]>(() =>
-    loadLS<YouTubeBundle[]>(LS_YOUTUBE_BUNDLES, DEFAULT_YOUTUBE_BUNDLES)
+    loadLS<YouTubeBundle[]>(LS_YOUTUBE_BUNDLES, DEFAULT_YOUTUBE_BUNDLES).filter((bundle) => !isSubscriptionBundle(bundle))
   );
+  const [subscriptions, setSubscriptions] = useState(() => readSubscriptions(subscriptionKey));
   const [activeBundleId, setActiveBundleId] = useState<string>(() =>
     loadLS<string>(LS_YOUTUBE_ACTIVE_BUNDLE, DEFAULT_YOUTUBE_BUNDLES[0]?.id || "bundle-finance")
   );
@@ -57,24 +77,34 @@ export function YouTubeBundleWidget({ onNotify, userScope }: YouTubeBundleWidget
   const requestSequence = useRef(0);
   const activeRequest = useRef<AbortController | null>(null);
   const tabRefs = useRef(new Map<string, HTMLButtonElement>());
+  const [subscriptionNotice, setSubscriptionNotice] = useState<{ message: string; reconnect: boolean } | null>(() =>
+    subscriptions && !subscriptions.bundle
+      ? { message: "연동된 YouTube 계정에 구독 채널이 없습니다.", reconnect: false }
+      : null
+  );
+  const subscriptionRequest = useRef<AbortController | null>(null);
+  const lastSubscriptionAttempt = useRef(0);
+  const [syncingSubscriptions, setSyncingSubscriptions] = useState(false);
 
-
+  const subscriptionBundle = subscriptions?.bundle;
   const enabledBundles = bundles.filter((bundle) => bundle.enabled);
+  if (subscriptionBundle?.enabled) enabledBundles.push(subscriptionBundle);
   const currentBundle = enabledBundles.find((bundle) => bundle.id === activeBundleId) || enabledBundles[0];
 
   useEffect(() => {
     const syncBundles = () => {
-      const next = loadLS<YouTubeBundle[]>(LS_YOUTUBE_BUNDLES, DEFAULT_YOUTUBE_BUNDLES);
+      const next = removeSubscriptionBundle(loadLS<YouTubeBundle[]>(LS_YOUTUBE_BUNDLES, DEFAULT_YOUTUBE_BUNDLES)).bundles;
       setBundles(next);
       setSelectedChannel("all");
       const nextEnabled = next.filter((bundle) => bundle.enabled);
       setActiveBundleId((currentId) => {
+        if (isSubscriptionBundle({ id: currentId })) return currentId;
         if (nextEnabled.some((bundle) => bundle.id === currentId)) return currentId;
         const fallbackId = nextEnabled[0]?.id ?? "";
         if (fallbackId) saveLS(LS_YOUTUBE_ACTIVE_BUNDLE, fallbackId);
         return fallbackId;
       });
-      if (nextEnabled.length === 0) {
+      if (nextEnabled.length === 0 && !readSubscriptions(subscriptionKey)?.bundle?.enabled) {
         activeRequest.current?.abort();
         requestSequence.current += 1;
         setLoading(false);
@@ -92,7 +122,7 @@ export function YouTubeBundleWidget({ onNotify, userScope }: YouTubeBundleWidget
       window.removeEventListener(YOUTUBE_BUNDLES_CHANGED_EVENT, syncBundles);
       window.removeEventListener("storage", handleStorage);
     };
-  }, []);
+  }, [subscriptionKey]);
 
   const fetchBundleData = useCallback(
     async (bundle: YouTubeBundle, refresh = false) => {
@@ -165,6 +195,91 @@ export function YouTubeBundleWidget({ onNotify, userScope }: YouTubeBundleWidget
     };
   }, [currentBundle, fetchBundleData]);
 
+  const syncSubscriptions = useCallback(async (force = false) => {
+    if (!subscriptionKey || subscriptionRequest.current) return;
+    const saved = readSubscriptions(subscriptionKey);
+    const now = Date.now();
+    if (!shouldSyncSubscriptions(saved, now, force)) return;
+    if (!force && now - lastSubscriptionAttempt.current < YOUTUBE_SUBSCRIPTION_SYNC_INTERVAL_MS) return;
+
+    const controller = new AbortController();
+    subscriptionRequest.current = controller;
+    lastSubscriptionAttempt.current = now;
+    setSyncingSubscriptions(true);
+    try {
+      const response = await fetch("/api/youtube/subscriptions", {
+        signal: controller.signal,
+        headers: { "x-youtube-subscription-account": subscriptionKey },
+      });
+      const data = (await response.json()) as YouTubeSubscriptionsApiResponse;
+      if (controller.signal.aborted) return;
+      if (data.status === "reconnect_required" || data.status === "not_connected") {
+        if (data.status === "not_connected") saveSubscriptions(subscriptionKey, null);
+        setSubscriptionNotice({ message: data.reason || "YouTube 구독을 동기화하려면 Google을 연동해 주세요.", reconnect: true });
+        return;
+      }
+      if (!response.ok || !data.success || data.status !== "ok") {
+        throw new Error(data.reason || "YouTube 구독 채널을 가져오지 못했습니다.");
+      }
+
+      const latest = readSubscriptions(subscriptionKey)?.bundle;
+      const { bundles: synced } = mergeSubscriptionBundle(latest ? [latest] : [], data.channels, new Date().toISOString());
+      const bundle = synced[0];
+      const imported = bundle?.channels.length ?? 0;
+      const total = Math.max(data.total ?? imported, imported);
+      if (!saveSubscriptions(subscriptionKey, { bundle, at: Date.now(), total })) {
+        throw new Error("유튜브 구독 채널을 브라우저에 저장하지 못했습니다.");
+      }
+      setSubscriptionNotice(imported === 0
+        ? { message: "연동된 YouTube 계정에 구독 채널이 없습니다.", reconnect: false }
+        : null);
+      if (imported > 0 && (force || !latest)) {
+        onNotify?.(
+          `YouTube 구독 ${total}개 중 ${imported}개를 [${YOUTUBE_SUBSCRIPTION_BUNDLE_NAME}]에 동기화했습니다.`
+        );
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        setSubscriptionNotice({
+          message: error instanceof Error ? error.message : "YouTube 구독 채널을 가져오지 못했습니다.",
+          reconnect: false,
+        });
+      }
+    } finally {
+      if (subscriptionRequest.current === controller) {
+        subscriptionRequest.current = null;
+        setSyncingSubscriptions(false);
+      }
+    }
+  }, [onNotify, subscriptionKey]);
+
+  useEffect(() => {
+    if (!subscriptionKey) return;
+    const update = () => setSubscriptions(readSubscriptions(subscriptionKey));
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === subscriptionKey || event.key === null) update();
+    };
+    window.addEventListener(YOUTUBE_SUBSCRIPTIONS_CHANGED_EVENT, update);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener(YOUTUBE_SUBSCRIPTIONS_CHANGED_EVENT, update);
+      window.removeEventListener("storage", onStorage);
+      subscriptionRequest.current?.abort();
+      subscriptionRequest.current = null;
+    };
+  }, [subscriptionKey]);
+
+  useEffect(() => {
+    if (!subscriptionKey) return;
+    const run = () => void syncSubscriptions();
+    const initial = window.setTimeout(run, 0);
+    const interval = window.setInterval(run, 60_000);
+    return () => {
+      window.clearTimeout(initial);
+      window.clearInterval(interval);
+    };
+  }, [subscriptionKey, syncSubscriptions]);
+
   const handleSelectBundle = (id: string) => {
     if (id === currentBundle?.id) return;
     setVideos([]);
@@ -196,8 +311,9 @@ export function YouTubeBundleWidget({ onNotify, userScope }: YouTubeBundleWidget
     window.requestAnimationFrame(() => tabRefs.current.get(nextId)?.focus());
   };
 
+  const selectedChannelExists = currentBundle?.channels.some((channel) => channel.id === selectedChannel);
   const displayedVideos = videos.filter((video) => {
-    if (selectedChannel === "all") return true;
+    if (!selectedChannelExists) return true;
     return video.sourceChannelId === selectedChannel;
   });
 
@@ -213,6 +329,18 @@ export function YouTubeBundleWidget({ onNotify, userScope }: YouTubeBundleWidget
         </div>
 
         <div className={styles.headerActions}>
+          {subscriptionKey ? (
+            <button
+              type="button"
+              className={styles.refreshBtn}
+              onClick={() => void syncSubscriptions(true)}
+              disabled={syncingSubscriptions || subscriptionBundle?.enabled === false}
+            >
+              {syncingSubscriptions ? "구독 동기화 중…" : "구독 동기화"}
+            </button>
+          ) : (
+            <a className={styles.refreshBtn} href="/api/auth/google/signin">Google 연동</a>
+          )}
           <button
             type="button"
             className={styles.refreshBtn}
@@ -250,6 +378,24 @@ export function YouTubeBundleWidget({ onNotify, userScope }: YouTubeBundleWidget
         ))}
       </div>
 
+      {subscriptionNotice && (
+        <div className={styles.syncHint} role="status">
+          <span>{subscriptionNotice.message}</span>
+          {subscriptionNotice.reconnect && <a href="/api/auth/google/signin">Google 다시 연동</a>}
+          <button type="button" className={styles.syncHintClose} onClick={() => setSubscriptionNotice(null)}>
+            닫기
+          </button>
+        </div>
+      )}
+
+      {currentBundle && isSubscriptionBundle(currentBundle) && subscriptions && (
+        <div className={styles.loadingHint}>
+          YouTube 구독 {subscriptions.total}개 중 {currentBundle.channels.length}개
+          {" · 마지막 동기화 "}
+          {new Date(subscriptions.at).toLocaleString("ko-KR")}
+        </div>
+      )}
+
       {!currentBundle && (
         <div className={styles.loadingHint}>활성화된 유튜브 번들이 없습니다. 설정에서 번들을 켜 주세요.</div>
       )}
@@ -264,7 +410,7 @@ export function YouTubeBundleWidget({ onNotify, userScope }: YouTubeBundleWidget
         <div className={styles.channelFilters} aria-label="채널 필터">
           <button
             type="button"
-            className={`${styles.channelChip} ${selectedChannel === "all" ? styles.channelChipActive : ""}`}
+            className={`${styles.channelChip} ${!selectedChannelExists ? styles.channelChipActive : ""}`}
             onClick={() => setSelectedChannel("all")}
           >
             전체 보기 ({videos.length})

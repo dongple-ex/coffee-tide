@@ -2,7 +2,7 @@
  * 사용자에게 표시하는 coffeeTide 버전 — 설정 화면 및 What's New 모달에 노출된다.
  * 릴리스 시 package.json과 함께 갱신할 것. (version.test.ts에서 동기화 검증)
  */
-export const APP_VERSION = "v1.2.15";
+export const APP_VERSION = "v1.2.16";
 
 export const LS_LAST_SEEN_VERSION = "coffeetide_last_seen_version";
 
@@ -21,6 +21,24 @@ export interface ReleaseNote {
 }
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: "v1.2.16",
+    date: "2026-12-21",
+    title: "YouTube 구독 채널 동기화",
+    summary: "휴식·도구의 유튜브 번들에서 Google 계정으로 구독 중인 채널과 최신 영상을 모아봅니다.",
+    items: [
+      {
+        type: "feat",
+        title: "내 구독 채널 번들",
+        description: "Google을 연동하고 YouTube 읽기 권한에 동의하면 관련도 상위 8개 채널을 내 구독 채널 번들에서 볼 수 있습니다.",
+      },
+      {
+        type: "enhance",
+        title: "구독 동기화와 마지막 갱신 시각",
+        description: "구독 동기화 버튼으로 즉시 갱신할 수 있습니다. 위젯을 열어 두면 약 30분마다 다시 확인하며, 번들에서 마지막 동기화 시각을 볼 수 있습니다.",
+      },
+    ],
+  },
   {
     version: "v1.2.15",
     date: "2026-12-19",

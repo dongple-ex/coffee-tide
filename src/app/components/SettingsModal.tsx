@@ -32,6 +32,7 @@ export interface SettingsModalProps {
   onClose: () => void;
   onSignout: () => void;
   accountEmail?: string;
+  youtubeSubscriptionKey?: string;
   onDeleteAccount: () => Promise<void>;
   theme?: Theme;
   onChangeTheme?: (theme: Theme) => void;
@@ -122,6 +123,7 @@ export function SettingsModal({
   onClose,
   onSignout,
   accountEmail,
+  youtubeSubscriptionKey,
   onDeleteAccount,
   theme = "dark",
   onChangeTheme,
@@ -890,7 +892,7 @@ export function SettingsModal({
               onNotify={onNotify}
             />
 
-            <YouTubeBundleSection onNotify={onNotify} />
+            <YouTubeBundleSection key={youtubeSubscriptionKey ?? "disconnected"} onNotify={onNotify} subscriptionKey={youtubeSubscriptionKey} />
 
             <LocalToolsSection onNotify={onNotify} />
           </div>
