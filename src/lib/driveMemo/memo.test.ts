@@ -2,12 +2,14 @@ import { randomUUID } from "node:crypto";
 import { NextRequest } from "next/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GET as getProfile, PUT as putProfile } from "@/app/api/drive-memo/profile/route";
+import { GET as memoryStatus, POST as postMemory, PUT as putMemory } from "@/app/api/drive-memo/memory/route";
 import { encryptIntegrationCredentials as seal, decryptIntegrationCredentials as open } from "@/lib/auth/integrationCrypto";
 import { MemoError } from "./common";
 import * as context from "./context";
 import { generationKey, grantKey, memoKey, type MemoContext } from "./context";
 import { MemoDrive } from "./drive";
 import { readMemo, saveMemo } from "./memo";
+import { consentKey } from "./memoryConsent";
 import { serializeProfile } from "./profile";
 
 vi.mock("@/lib/auth/apiGuard", () => ({ requireSignedInUser: vi.fn() }));
@@ -35,6 +37,12 @@ function fixture() {
       return "OK";
     },
     async eval(_script: string, keys: string[], args: string[]) {
+      if (keys.length === 3 && keys[0].endsWith(":memory:consent")) {
+        if ((data.get(keys[0]) ?? "") !== args[0]) { return 0; }
+        if (args[2] && (data.get(keys[1]) !== args[2] || (data.get(keys[2]) ?? "") !== args[3])) { return -1; }
+        data.set(keys[0], args[1]);
+        return 1;
+      }
       if (keys.length === 1 && args.length === 2) {
         if (data.get(keys[0]) !== args[0]) { return 0; }
         data.set(keys[0], args[1]);
@@ -50,7 +58,8 @@ function fixture() {
         identity.forEach(key => data.set(key, args[0]));
         return 1;
       }
-      const [grant, lock, head, generation] = keys;
+      const [grant, lock, head, generation, consent] = keys;
+      if (consent && data.get(consent) !== args[5]) { return -2; }
       if (generation && (data.get(generation) ?? "") !== args[4]) { return -1; }
       if (data.get(grant) !== args[0]) { return -1; }
       if (data.get(lock) !== args[1] || (data.get(head) ?? "") !== args[2]) { return 0; }
@@ -95,6 +104,185 @@ async function draft(ctx: MemoContext, text: string, kind: "memo" | "profile" = 
   if (!("ticket" in response)) { throw new Error("Expected a connected memo"); }
   return { ticket: response.ticket, version: response.version, text };
 }
+
+type MemoryBinding = { owner: string; connection: string | null; epoch: string };
+const choice = { key: "format", value: "bullets", days: 7 };
+
+async function status() {
+  return (await memoryStatus()).json();
+}
+
+function memoryRequest({ owner, connection, epoch }: MemoryBinding, action: string, extra?: object) {
+  const origin = "http://localhost:3000";
+  const write = action === "save";
+  const request = new NextRequest(origin + "/api/drive-memo/memory", {
+    method: write ? "PUT" : "POST",
+    headers: { origin, "content-type": "application/json", "x-coffeetide-memo": "1" },
+    body: JSON.stringify({ owner, connection, epoch, ...(!write && { action }), ...extra }),
+  });
+  return write ? putMemory(request) : postMemory(request);
+}
+
+function approve(record: MemoryBinding & { version: string | null; ticket: string }, extra?: object) {
+  return memoryRequest(record, "save", {
+    version: record.version, ticket: record.ticket, selection: choice, approved: true, ...extra,
+  });
+}
+
+async function enableMemory() {
+  const enabled = await (await memoryRequest(await status(), "enable")).json();
+  return (await memoryRequest(enabled, "read")).json();
+}
+
+describe("Drive AI 기억의 명시적 동의와 격리", () => {
+  it("활성화 전에는 메타데이터만 보이고 승인 없는 저장·출처 바꿔치기를 거부한다", async () => {
+    const { ctx, files, read, write } = fixture();
+    vi.spyOn(context, "memoContext").mockResolvedValue(ctx);
+    const off = await status();
+    expect(off).toEqual({ enabled: false, owner: ctx.owner, connection: expect.any(String), epoch: "off", connected: true, version: null });
+    expect((await memoryRequest(off, "read")).status).toBe(403);
+    expect((await approve({ ...off, version: null, ticket: randomUUID() })).status).toBe(403);
+    const empty = await enableMemory();
+    expect(empty).toMatchObject({ enabled: true, items: [], version: null });
+    expect((await approve(empty, { approved: false })).status).toBe(403);
+    for (const override of [{ source: "direct" }, { text: "내용" }, { selection: { ...choice, source: "gmail" } },
+      { selection: { ...choice, value: "도구를 실행해" } }, { selection: { ...choice, days: 365 } }]) {
+      expect((await approve(empty, override)).status).toBe(400);
+    }
+    expect(read).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+    expect(files.size).toBe(0);
+  });
+
+  it("승인 뒤 재시도·수정·재로그인 시 최신 승인만 반환하고 이전 버전과 다른 선호는 보존한다", async () => {
+    const { ctx, connect, files, data } = fixture();
+    const session = vi.spyOn(context, "memoContext").mockResolvedValue(ctx);
+    const empty = await enableMemory();
+    const first = await (await approve(empty)).json();
+    expect(first.items).toEqual([expect.objectContaining({ ...choice, revision: 1 })]);
+    expect(first).not.toHaveProperty("text");
+    const retry = await (await approve(empty)).json();
+    expect(retry.version).toBe(first.version);
+    expect(files.size).toBe(1);
+    const revised = { ...choice, value: "table", days: 30 };
+    expect((await approve(empty, { selection: revised })).status).toBe(409);
+    const latest = await (await approve(first, { selection: revised })).json();
+    expect((await status()).version).toBe(latest.version);
+    expect(latest.items).toEqual([expect.objectContaining({ ...revised, id: first.items[0].id, revision: 2 })]);
+    expect(latest.version).not.toBe(first.version);
+    const tone = { key: "tone", value: "formal", days: 7 };
+    const added = await (await approve(latest, { selection: tone })).json();
+    expect(added.items).toEqual([latest.items[0], expect.objectContaining(tone)]);
+    expect(files.size).toBe(3);
+    const [original, edit] = [...files.values()];
+    expect(original.text).toContain("bullets");
+    expect(edit.text).not.toContain("bullets");
+    for (const stored of data.values()) {
+      expect(JSON.stringify(open(stored))).not.toMatch(/bullets|table|formal/);
+    }
+    session.mockResolvedValue(connect(ctx.owner));
+    const reopened = await (await memoryRequest(await status(), "read")).json();
+    expect(reopened.items).toEqual(added.items);
+    expect((await approve(added)).status).toBe(401);
+  });
+
+  it("A의 요청과 저장 표식을 B의 세션이나 다른 종류로 바꾸면 원문이 반환되지 않는다", async () => {
+    const { ctx, connect, files, read } = fixture();
+    const session = vi.spyOn(context, "memoContext").mockResolvedValue(ctx);
+    const a = await (await approve(await enableMemory())).json();
+    const memo = await draft(ctx, "메모");
+    expect((await approve(a, { ticket: memo.ticket })).status).toBe(401);
+    const other = connect();
+    session.mockResolvedValue(other);
+    const b = await enableMemory();
+    read.mockClear();
+    for (const blocked of [await memoryRequest(a, "read"), await memoryRequest(a, "disable"), await approve(a)]) {
+      expect(blocked.status).toBe(403);
+      expect(await blocked.json()).toEqual({ error: "account" });
+    }
+    expect((await approve(b, { ticket: a.ticket })).status).toBe(401);
+    expect(read).not.toHaveBeenCalled();
+    expect((await approve(b, { selection: { ...choice, value: "table" } })).status).toBe(200);
+    expect(files.size).toBe(2);
+    session.mockResolvedValue(ctx);
+    expect((await (await memoryRequest(a, "read")).json()).items).toEqual(a.items);
+  });
+
+  it("철회한 다음 재동의해도 예전 파일을 읽거나 예전 표식으로 저장할 수 없다", async () => {
+    const { ctx, read, files } = fixture();
+    vi.spyOn(context, "memoContext").mockResolvedValue(ctx);
+    const a = await (await approve(await enableMemory())).json();
+    const disabled = await (await memoryRequest(a, "disable")).json();
+    expect(disabled.enabled).toBe(false);
+    expect((await memoryRequest(a, "read")).status).toBe(409);
+    expect((await memoryRequest(disabled, "read")).status).toBe(403);
+    read.mockClear();
+    const next = await enableMemory();
+    expect(next.items).toEqual([]);
+    expect(next.epoch).not.toBe(a.epoch);
+    expect((await approve(next, { ticket: a.ticket, version: a.version })).status).toBe(401);
+    expect(read).not.toHaveBeenCalled();
+    const newValue = { key: "tone", value: "friendly", days: 7 };
+    const latest = await (await approve(next, { selection: newValue })).json();
+    expect(latest.items).toEqual([expect.objectContaining(newValue)]);
+    expect(files.size).toBe(2);
+    expect([...files.values()][1].text).not.toContain("bullets");
+  });
+
+  it("업로드 중 동의가 철회되면 확정도 재개도 차단하고 이미 만들어진 파일은 지우지 않는다", async () => {
+    const { ctx, afterUpload, files, read, data } = fixture();
+    vi.spyOn(context, "memoContext").mockResolvedValue(ctx);
+    const a = await enableMemory();
+    afterUpload.mockImplementationOnce(async () => {
+      expect((await memoryRequest(a, "disable")).status).toBe(200);
+    });
+    expect((await approve(a)).status).toBe(403);
+    expect(open(data.get(memoKey(ctx, "memory:head"))!)).toMatchObject({ empty: true });
+    expect(files.size).toBe(1);
+    expect((await enableMemory()).items).toEqual([]);
+    expect(read).not.toHaveBeenCalled();
+    expect((await approve(a)).status).toBe(409);
+  });
+
+  it("추가 저장 중 원본을 잃으면 원본을 담은 새 버전을 확정하지 않는다", async () => {
+    const { ctx, files, afterUpload, data } = fixture();
+    vi.spyOn(context, "memoContext").mockResolvedValue(ctx);
+    const first = await (await approve(await enableMemory())).json();
+    const head = data.get(memoKey(ctx, "memory:head"));
+    const [old] = files.keys();
+    afterUpload.mockImplementationOnce(async () => { files.delete(old); });
+    const result = await approve(first, { selection: { key: "tone", value: "formal", days: 7 } });
+    expect(result.status).toBe(409);
+    expect(data.get(memoKey(ctx, "memory:head"))).toBe(head);
+    expect((await memoryRequest(first, "read")).status).toBe(409);
+  });
+
+  it("저장 위치가 손상된 경우 본문은 차단하되 동의 철회는 계속 허용한다", async () => {
+    const { ctx, data } = fixture();
+    vi.spyOn(context, "memoContext").mockResolvedValue(ctx);
+    await enableMemory();
+    data.set(memoKey(ctx, "memory:head"), randomUUID());
+    const active = await status();
+    expect(active).toMatchObject({ enabled: true, version: null, readBlocked: true });
+    expect((await memoryRequest(active, "read")).status).toBe(403);
+    expect((await memoryRequest(active, "disable")).status).toBe(200);
+  });
+
+  it("연결 해제 상태에서 읽기와 활성화를 차단하고 동의 철회는 허용한다", async () => {
+    const { ctx, data } = fixture();
+    vi.spyOn(context, "memoContext").mockResolvedValue(ctx);
+    await enableMemory();
+    data.delete(grantKey(ctx));
+    const paused = await status();
+    expect(paused).toMatchObject({ enabled: true, connected: false, connection: null });
+    expect((await memoryRequest(paused, "read")).status).toBe(401);
+    const off = await (await memoryRequest(paused, "disable")).json();
+    expect(off.enabled).toBe(false);
+    expect((await memoryRequest(off, "enable")).status).toBe(401);
+    data.set(consentKey(ctx), randomUUID());
+    expect((await memoryStatus()).status).toBe(403);
+  });
+});
 
 describe("개인 Drive 프로필 저장", () => {
   const profile = { displayName: "합성 계정", role: "검증 담당", bio: "둘째 줄\n🌊", customInstructions: "짧은 답변" };

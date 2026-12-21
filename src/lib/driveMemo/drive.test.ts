@@ -109,6 +109,26 @@ async function saved() {
 }
 
 describe("MemoDrive", () => {
+  it("AI 기억은 별도 서명의 JSON으로 저장하고 확인되지 않은 파일을 가져오지 않는다", async () => {
+    const { drive, items, reads } = mockDrive();
+    const memory = new MemoDrive(token, owner, undefined, "memory");
+    const content = JSON.stringify({ approved: true });
+    await memory.ensureFolder(folder);
+    const version = await memory.write(folder, file, content);
+    expect(items.get(folder)?.name).toBe("CoffeeTide · AI 기억");
+    expect(items.get(file)).toMatchObject({
+      name: "memory-file-id.json", mimeType: "application/json", appProperties: { ctMemo: expect.any(String) },
+    });
+    expect(await memory.readCommitted(folder, file, version)).toEqual({ text: content, version });
+    const count = reads().length;
+    await expect(drive.read(folder, file)).rejects.toMatchObject({ code: "permission" });
+    await expect(new MemoDrive(token, owner, undefined, "profile").read(folder, file)).rejects.toMatchObject({ code: "permission" });
+    await expect(memory.pendingLocation(false, true)).rejects.toMatchObject({ code: "conflict" });
+    items.get(folder)!.shared = true;
+    await expect(memory.readCommitted(folder, file, version)).rejects.toMatchObject({ code: "permission" });
+    expect(reads()).toHaveLength(count);
+  });
+
   it("프로필은 전용 폴더에 JSON으로 쓰고 메모와 파일·폴더 서명을 공유하지 않는다", async () => {
     const { drive, items, calls, reads } = mockDrive();
     const profile = new MemoDrive(token, owner, undefined, "profile");

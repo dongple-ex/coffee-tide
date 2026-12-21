@@ -8,6 +8,7 @@ const FOLDER = "application/vnd.google-apps.folder";
 const formats = {
   memo: { folder: "CoffeeTide · 개인 메모", mime: "text/plain", extension: "txt" },
   profile: { folder: "CoffeeTide · 개인 프로필", mime: "application/json", extension: "json" },
+  memory: { folder: "CoffeeTide · AI 기억", mime: "application/json", extension: "json" },
 } as const;
 export type DriveDocument = keyof typeof formats;
 const MAX_BYTES = 64_000;
@@ -37,7 +38,7 @@ type Permission = {
 };
 
 export function documentOwner(owner: string, kind: DriveDocument) {
-  return kind === "profile" ? signature("profile", owner) : owner;
+  return kind === "memo" ? owner : signature(kind, owner);
 }
 
 function checkId(id: string) {
@@ -88,7 +89,7 @@ export class MemoDrive {
   }
 
   private async request(path: string, init?: RequestInit): Promise<Response> {
-    if (init?.method || path.endsWith("?alt=media")) {
+    if (this.kind === "memory" || init?.method || path.endsWith("?alt=media")) {
       await this.checkAccess?.();
     }
     const prefix = path.startsWith("upload/") || path.startsWith("drive/v2/") ? "/" : "/drive/v3/";
@@ -239,7 +240,7 @@ export class MemoDrive {
     query.set("q", `'${id}' in parents`);
     const contents = await this.json<List>(`files?${query}`);
     if (!Array.isArray(contents.files) || contents.incompleteSearch || contents.nextPageToken ||
-        contents.files.length > 1 || ((requireEmpty || this.kind === "profile") && contents.files.length)) {
+        contents.files.length > 1 || ((requireEmpty || this.kind !== "memo") && contents.files.length)) {
       throw new MemoError("conflict");
     }
     if (!contents.files.length) {

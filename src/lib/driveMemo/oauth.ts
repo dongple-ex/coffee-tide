@@ -13,8 +13,10 @@ const driveFile = "https://www.googleapis.com/auth/drive.file";
 const random = () => randomBytes(32).toString("base64url");
 const clientId = () => process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID!;
 const headers = { "Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer" };
+export type MemoSection = "memo" | "profile" | "memory";
 type Flow = Awaited<ReturnType<typeof authState>> & {
   profile?: boolean;
+  section?: MemoSection;
   nonce: string;
   verifier: string;
   session: string;
@@ -32,12 +34,12 @@ export function checkOrigin(req: NextRequest) {
   }
 }
 
-export async function startMemoAuth(req: NextRequest, ctx: MemoContext, profile = false) {
+export async function startMemoAuth(req: NextRequest, ctx: MemoContext, section: MemoSection = "memo") {
   const state = "memo." + random();
   const nonce = random();
   const verifier = random();
   const challenge = createHash("sha256").update(verifier).digest("base64url");
-  const flow: Flow = { nonce, verifier, profile, session: ctx.session, expires: Date.now() + 300000, ...await authState(ctx) };
+  const flow: Flow = { nonce, verifier, section, session: ctx.session, expires: Date.now() + 300000, ...await authState(ctx) };
   const result = await ctx.store.set(memoKey(ctx, `flow:${ctx.session}:${state}`),
     encryptIntegrationCredentials(flow), { nx: true, ex: 300 });
   if (result !== "OK") {
@@ -116,15 +118,20 @@ async function exchange(ctx: MemoContext, code: string, origin: string, flow: Fl
   await storeGrant(ctx, flow, data.access_token, Math.min(data.expires_in - 30, 3600));
 }
 
-export function authFailure(req: NextRequest, error: unknown, profile = false) {
-  const url = new URL(profile ? "/drive-memo/profile" : "/drive-memo", getAuthSiteOrigin(req.nextUrl.origin));
+function sectionUrl(section: MemoSection, origin: string) {
+  const path = section === "memory" ? "/drive-memo/memory" : section === "profile" ? "/drive-memo/profile" : "/drive-memo";
+  return new URL(path, origin);
+}
+
+export function authFailure(req: NextRequest, error: unknown, section: MemoSection = "memo") {
+  const url = sectionUrl(section, getAuthSiteOrigin(req.nextUrl.origin));
   const code = error instanceof MemoError ? error.code : "unavailable";
   url.searchParams.set("error", code === "permission" ? "denied" : code);
   return redirect(url);
 }
 
 export async function finishMemoAuth(req: NextRequest) {
-  let profile = false;
+  let section: MemoSection = "memo";
   try {
     const { origin, searchParams } = req.nextUrl;
     const state = searchParams.get("state");
@@ -137,7 +144,7 @@ export async function finishMemoAuth(req: NextRequest) {
     if (!flow || !flow.nonce || !flow.verifier || flow.session !== ctx.session || flow.expires <= Date.now()) {
       throw new MemoError("expired");
     }
-    profile = flow.profile === true;
+    section = flow.section ?? (flow.profile === true ? "profile" : "memo");
     const current = await authState(ctx);
     if (flow.generation !== current.generation || flow.epoch !== current.epoch) {
       throw new MemoError("expired");
@@ -147,8 +154,8 @@ export async function finishMemoAuth(req: NextRequest) {
       throw new MemoError("permission");
     }
     await exchange(ctx, code, origin, flow);
-    return redirect(new URL(profile ? "/drive-memo/profile" : "/drive-memo", origin));
+    return redirect(sectionUrl(section, origin));
   } catch (error) {
-    return authFailure(req, error, profile);
+    return authFailure(req, error, section);
   }
 }

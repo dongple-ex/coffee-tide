@@ -10,7 +10,7 @@ import { POST as draftKey } from "@/app/api/drive-memo/draft-key/route";
 import { GET as status } from "@/app/api/drive-memo/status/route";
 import { GET as read, PUT as save } from "@/app/api/drive-memo/route";
 import { OAUTH_STATE_COOKIE } from "@/lib/auth/cookieNames";
-import { encryptIntegrationCredentials } from "@/lib/auth/integrationCrypto";
+import { decryptIntegrationCredentials, encryptIntegrationCredentials } from "@/lib/auth/integrationCrypto";
 import { endMemoSession, getGrant, grantKey, memoContext, memoKey } from "./context";
 
 const mocks = vi.hoisted(() => ({
@@ -123,9 +123,9 @@ function start(from = origin) {
   return connect(new NextRequest(origin + "/api/drive-memo/connect", { method: "POST", headers: { origin: from } }));
 }
 
-async function authorize(profile = false) {
-  const res = profile ? await connect(new NextRequest(origin + "/api/drive-memo/connect", {
-    method: "POST", headers: { origin }, body: new URLSearchParams({ section: "profile" }),
+async function authorize(section?: string) {
+  const res = section ? await connect(new NextRequest(origin + "/api/drive-memo/connect", {
+    method: "POST", headers: { origin }, body: new URLSearchParams({ section }),
   })) : await start();
   expect(res.status).toBe(303);
   const url = new URL(res.headers.get("location")!);
@@ -328,10 +328,52 @@ async function holdExchange({ token, finish }: Awaited<ReturnType<typeof authori
 
 describe("개인 메모 연결 격리", () => {
   it("인증 상태에 기록한 프로필 화면으로만 동의와 취소 후 복귀한다", async () => {
-    const denied = await (await authorize(true)).finish({ error: "access_denied" });
+    const denied = await (await authorize("profile")).finish({ error: "access_denied" });
     expect(denied.headers.get("location")).toBe(origin + "/drive-memo/profile?error=denied");
-    const ok = await (await authorize(true)).finish();
+    const ok = await (await authorize("profile")).finish();
     expect(ok.headers.get("location")).toBe(origin + "/drive-memo/profile");
+  });
+
+  it("배포 전에 시작한 프로필 동의의 복귀 화면도 유지한다", async () => {
+    const { params, finish } = await authorize("profile");
+    const ctx = await memoContext();
+    const entry = records.get(memoKey(ctx, `flow:${ctx.session}:${params.get("state")}`))!;
+    const flow = decryptIntegrationCredentials<Record<string, unknown>>(entry.value)!;
+    delete flow.section;
+    entry.value = encryptIntegrationCredentials({ ...flow, profile: true });
+    expect((await finish()).headers.get("location")).toBe(origin + "/drive-memo/profile");
+  });
+
+  it("AI 기억의 Drive 동의는 권한을 넓히지 않고 저장한 복귀 경로만 사용한다", async () => {
+    const denied = await (await authorize("memory")).finish({ error: "access_denied", section: "profile" });
+    expect(denied.headers.get("location")).toBe(origin + "/drive-memo/memory?error=denied");
+    expect(http).not.toHaveBeenCalled();
+    const { params, finish } = await authorize("memory");
+    expect(params.get("scope")).toBe(scopes);
+    expect(params.has("section")).toBe(false);
+    const ok = await finish({ code, section: "profile", next: "//other.invalid" });
+    expect(ok.headers.get("location")).toBe(origin + "/drive-memo/memory");
+    expect(ok.headers.has("set-cookie")).toBe(false);
+    expectMemoRedirect(await finish(), "expired");
+    expectMemoRedirect(await (await authorize()).finish({ code, section: "memory" }));
+  });
+
+  it("AI 기억의 연결 요청자가 다른 계정이면 Google로 이동하지 않는다", async () => {
+    const req = new NextRequest(origin + "/api/drive-memo/connect", {
+      method: "POST", headers: { origin }, body: new URLSearchParams({ section: "memory", owner: randomUUID() }),
+    });
+    expect((await connect(req)).headers.get("location")).toBe(origin + "/drive-memo/memory?error=account");
+    expect(records.size).toBe(0);
+    expect(http).not.toHaveBeenCalled();
+  });
+
+  it("허용되지 않거나 중복된 복귀 화면이면 인증을 시작하지 않는다", async () => {
+    for (const body of [new URLSearchParams({ section: "//other.invalid" }),
+      new URLSearchParams("section=memory&section=profile")]) {
+      const req = new NextRequest(origin + "/api/drive-memo/connect", { method: "POST", headers: { origin }, body });
+      expectMemoRedirect(await connect(req), "invalid");
+    }
+    expect(records.size).toBe(0);
   });
 
   it("기기 복구는 소유자와 현재 연결을 검사하고 같은 계정의 같은 종류에서만 재개한다", async () => {
@@ -352,6 +394,7 @@ describe("개인 메모 연결 격리", () => {
       await request(owner, connection, "memo", "https://other.invalid"),
       await request(randomUUID(), connection, "memo"),
       await request(owner, randomUUID(), "memo"),
+      await request(owner, connection, "memory"),
       await request(owner, connection, "other"),
     ]) {
       expect(response.ok).toBe(false);

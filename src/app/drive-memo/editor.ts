@@ -8,7 +8,7 @@ export const errors = {
   auth: "로그인이 필요합니다. CoffeeTide에 로그인한 뒤 다시 시도해 주세요.",
   account: "현재 계정으로 이 메모에 접근할 수 없습니다. 로그인한 계정을 확인해 주세요.",
   expired: "Drive 연결이 만료되었습니다. 같은 Google 계정으로 다시 연결해 주세요.",
-  paused: "개인 메모와 프로필의 Drive 연결을 해제했습니다. Drive 파일과 다른 Google 연동은 그대로 유지됩니다.",
+  paused: "개인 메모·프로필·AI 기억의 Drive 연결을 해제했습니다. Drive 파일과 다른 Google 연동은 그대로 유지됩니다.",
   changed: "연결이 바뀌었습니다. 불러온 메모와 초안을 확인한 뒤 다시 저장해 주세요.",
   scope: "개인 메모를 저장하려면 Drive 접근 권한이 필요합니다.",
   conflict: "최신본을 확인하지 못했습니다. 내 초안을 유지했으니 다시 열어 주세요.",

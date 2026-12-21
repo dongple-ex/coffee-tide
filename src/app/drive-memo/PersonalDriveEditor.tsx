@@ -224,7 +224,7 @@ export default function PersonalDriveEditor({ kind }: { kind: DraftScope["kind"]
   );
   const confirmation = view.confirming && (
     <div className={styles.prompt}>
-      <strong>모든 기기에서 개인 메모와 프로필의 Drive 연결을 해제할까요?</strong>
+      <strong>모든 기기에서 개인 메모·프로필·AI 기억의 Drive 연결을 해제할까요?</strong>
       <p>Drive 파일과 Google 로그인, 다른 연동은 유지됩니다.</p>
       {dirty && <p>미저장 초안은 이 창에 남습니다. 창을 닫으려면 먼저 내보내세요.</p>}
       <div className={styles.actions}>
@@ -257,10 +257,16 @@ export default function PersonalDriveEditor({ kind }: { kind: DraftScope["kind"]
         <div className={styles.titleRow}>
           <h1>Drive {label}</h1>
           {owner && (!locked || view.disconnected || view.binding) && (
-            <Link className={styles.switcher} href={profile ? "/drive-memo" : "/drive-memo/profile"}
-              target={dirty ? "_blank" : undefined} rel="noopener" prefetch={false}>
-              {profile ? "개인 메모" : "개인 프로필"} {dirty ? "↗" : "→"}
-            </Link>
+            <nav className={styles.sections} aria-label="개인 Drive">
+              <Link className={styles.switcher} href={profile ? "/drive-memo" : "/drive-memo/profile"}
+                target={dirty ? "_blank" : undefined} rel="noopener" prefetch={false}>
+                {profile ? "개인 메모" : "개인 프로필"} {dirty ? "↗" : "→"}
+              </Link>
+              <Link className={styles.switcher} href="/drive-memo/memory"
+                target={dirty ? "_blank" : undefined} rel="noopener" prefetch={false}>
+                AI 기억 {dirty ? "↗" : "→"}
+              </Link>
+            </nav>
           )}
         </div>
         <p>{profile ? "직접 입력한 프로필만 내 Google Drive의 전용 폴더에 저장합니다."
