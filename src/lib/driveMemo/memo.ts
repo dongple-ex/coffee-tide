@@ -3,15 +3,17 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import { decryptIntegrationCredentials as open, encryptIntegrationCredentials as seal } from "@/lib/auth/integrationCrypto";
 import { MemoError, signature } from "./common";
-import { getGrant, grantKey, memoKey, type MemoContext } from "./context";
+import { generationKey, getGrant, grantKey, memoKey, type MemoContext } from "./context";
 import { MemoDrive } from "./drive";
 
-type Head = { owner: string; folder: string; id: string; version: string; operation: string };
+type Head = { owner: string; folder: string; id: string; version: string; operation: string; lease?: string };
+type EmptyHead = { owner: string; folder: string; empty: true };
 type Ticket = { binding: string; version: string | null; operation: string };
 type Reservation = { folder: string; id: string; request: string; recovered?: boolean };
 
 const commit = `
 if redis.call("GET",KEYS[1]) ~= ARGV[1] then return -1 end
+if (redis.call("GET",KEYS[4]) or "") ~= ARGV[5] then return -1 end
 if redis.call("GET",KEYS[2]) ~= ARGV[2] then return 0 end
 if (redis.call("GET",KEYS[3]) or "") ~= ARGV[3] then return 0 end
 redis.call("SET",KEYS[3],ARGV[4])
@@ -19,11 +21,15 @@ return 1`;
 const unlock = `
 if redis.call("GET",KEYS[1]) == ARGV[1] then return redis.call("DEL",KEYS[1]) end
 return 0`;
+const restore = `
+if redis.call("GET",KEYS[1]) ~= ARGV[1] then return 0 end
+redis.call("SET",KEYS[1],ARGV[2])
+return 1`;
 
 async function current(ctx: MemoContext, drive?: MemoDrive) {
   const raw = await ctx.store.get<string>(memoKey(ctx, "head"));
   if (raw === null) {
-    const pending = await drive?.pendingLocation();
+    const pending = await drive?.pendingLocation(false, true);
     if (pending?.id && pending.version) {
       const { folder, id, version } = pending;
       const marker = signature("pending", ctx.owner, folder, id, version);
@@ -32,8 +38,14 @@ async function current(ctx: MemoContext, drive?: MemoDrive) {
     }
     return { raw: "", head: null, version: null };
   }
-  const head = open<Head>(raw);
-  if (!head || head.owner !== ctx.owner || !head.folder || !head.id || !head.version || !head.operation) {
+  const head = open<Head | EmptyHead>(raw);
+  if (!head || head.owner !== ctx.owner || !head.folder) {
+    throw new MemoError("permission");
+  }
+  if ("empty" in head && head.empty === true) {
+    return { raw, head: null, version: null, folder: head.folder };
+  }
+  if (!("id" in head) || !head.id || !head.version || !head.operation) {
     throw new MemoError("permission");
   }
   return { raw, head, version: signature("version", ctx.owner, raw) };
@@ -46,17 +58,41 @@ function binding(ctx: MemoContext, grant: Grant) {
   return signature("ticket", ctx.owner, ctx.session, grant.raw);
 }
 
+async function checkAccess(ctx: MemoContext, grant: Grant, lease?: string) {
+  const [raw, generation, lock] = await Promise.all([
+    ctx.store.get(grantKey(ctx)),
+    ctx.store.get(generationKey(ctx)),
+    lease && ctx.store.get(memoKey(ctx, "lock")),
+  ]);
+  if (grant.expires <= Date.now() || raw !== grant.raw || (generation ?? "") !== grant.generation) {
+    throw new MemoError("expired");
+  }
+  if (lease && lock !== lease) {
+    throw new MemoError("conflict");
+  }
+}
+
+async function updateHead(ctx: MemoContext, grant: Grant, lease: string, expected: string, next: string) {
+  const result = await ctx.store.eval(commit,
+    [grantKey(ctx), memoKey(ctx, "lock"), memoKey(ctx, "head"), generationKey(ctx)],
+    [grant.raw, lease, expected, next, grant.generation]);
+  if (result === -1) {
+    throw new MemoError("expired");
+  }
+  if (result !== 1) {
+    throw new MemoError("conflict");
+  }
+}
+
 async function readConfirmed(ctx: MemoContext, grant: Grant, drive: MemoDrive, state: State) {
   const { head, version } = state;
   const text = head ? (await drive.readCommitted(head.folder, head.id, head.version)).text : "";
-  if (grant.expires <= Date.now() || await ctx.store.get(grantKey(ctx)) !== grant.raw) {
-    throw new MemoError("expired");
-  }
   if ((await current(ctx)).raw !== state.raw) {
     throw new MemoError("conflict");
   }
+  await checkAccess(ctx, grant);
   const ticket = seal({ binding: binding(ctx, grant), version, operation: randomUUID() } satisfies Ticket);
-  return { connected: true, owner: ctx.owner, text, version, ticket };
+  return { connected: true, connection: grant.connection, owner: ctx.owner, text, version, ticket };
 }
 
 export async function readMemo(ctx: MemoContext) {
@@ -64,8 +100,12 @@ export async function readMemo(ctx: MemoContext) {
   if (!grant) {
     return { connected: false };
   }
-  const drive = new MemoDrive(grant.token, ctx.owner);
-  return readConfirmed(ctx, grant, drive, await current(ctx, drive));
+  const drive = new MemoDrive(grant.token, ctx.owner, () => checkAccess(ctx, grant));
+  const state = await current(ctx, drive);
+  if (state.head?.lease && await ctx.store.get(memoKey(ctx, "lock")) === state.head.lease) {
+    throw new MemoError("retry");
+  }
+  return readConfirmed(ctx, grant, drive, state);
 }
 
 async function reserve(ctx: MemoContext, drive: MemoDrive, state: State, operation: string, text: string) {
@@ -73,7 +113,7 @@ async function reserve(ctx: MemoContext, drive: MemoDrive, state: State, operati
   const request = signature("request", ctx.owner, operation, text);
   let raw = await ctx.store.get<string>(key);
   if (!raw) {
-    const existing = state.head?.folder ?? await drive.pendingFolder();
+    const existing = state.head?.folder ?? state.folder ?? await drive.pendingFolder();
     const [id, folder] = await drive.allocate(existing ? 1 : 2);
     const candidate = seal({ id, folder: existing ?? folder, request, recovered: !!existing } satisfies Reservation);
     const created = await ctx.store.set(key, candidate, { nx: true, ex: 3700 });
@@ -101,9 +141,9 @@ export async function saveMemo(ctx: MemoContext, input: unknown) {
   if (ticket.version !== body.version) {
     throw new MemoError("conflict");
   }
-  const drive = new MemoDrive(grant.token, ctx.owner);
   const lock = memoKey(ctx, "lock");
   const lease = randomUUID();
+  const drive = new MemoDrive(grant.token, ctx.owner, () => checkAccess(ctx, grant, lease));
   if (await ctx.store.set(lock, lease, { nx: true, ex: 90 }) !== "OK") {
     throw new MemoError("retry");
   }
@@ -120,29 +160,39 @@ export async function saveMemo(ctx: MemoContext, input: unknown) {
       throw new MemoError("conflict");
     }
     const { folder, id, recovered } = await reserve(ctx, drive, state, ticket.operation, text);
+    const expectedFolder = state.head?.folder ?? state.folder;
+    if (expectedFolder && folder !== expectedFolder) {
+      throw new MemoError("conflict");
+    }
+    await checkAccess(ctx, grant, lease);
     if (state.head) {
       await drive.readCommitted(folder, state.head.id, state.head.version);
     } else if (!recovered) {
       await drive.ensureFolder(folder);
     }
-    if (await ctx.store.get(grantKey(ctx)) !== grant.raw || grant.expires <= Date.now()) {
-      throw new MemoError("expired");
+    let expected = state.raw;
+    if (!state.head && !state.raw) {
+      const empty = seal({ owner: ctx.owner, folder, empty: true } satisfies EmptyHead);
+      await updateHead(ctx, grant, lease, expected, empty);
+      expected = empty;
     }
+    await checkAccess(ctx, grant, lease);
     const version = await drive.write(folder, id, text);
-    const next = seal({ owner: ctx.owner, folder, id, version, operation: ticket.operation } satisfies Head);
-    const result = await ctx.store.eval(commit, [grantKey(ctx), lock, memoKey(ctx, "head")],
-      [grant.raw, lease, state.raw, next]);
-    if (result === -1) {
-      throw new MemoError("expired");
-    }
-    if (result !== 1) {
-      throw new MemoError("conflict");
-    }
+    const next = seal({ owner: ctx.owner, folder, id, version, operation: ticket.operation, lease } satisfies Head);
+    await updateHead(ctx, grant, lease, expected, next);
     const confirmed = await current(ctx);
     if (confirmed.raw !== next) {
       throw new MemoError("conflict");
     }
-    return await readConfirmed(ctx, grant, drive, confirmed);
+    try {
+      return await readConfirmed(ctx, grant, drive, confirmed);
+    } catch (error) {
+      if (error instanceof MemoError && ["permission", "conflict", "account"].includes(error.code)) {
+        const previous = expected || seal(state.head);
+        await ctx.store.eval(restore, [memoKey(ctx, "head")], [next, previous]);
+      }
+      throw error;
+    }
   } finally {
     await ctx.store.eval(unlock, [lock], [lease]);
   }

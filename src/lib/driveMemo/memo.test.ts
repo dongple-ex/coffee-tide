@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { encryptIntegrationCredentials as seal, decryptIntegrationCredentials as open } from "@/lib/auth/integrationCrypto";
 import { MemoError } from "./common";
-import { grantKey, memoKey, type MemoContext } from "./context";
+import { generationKey, grantKey, memoKey, type MemoContext } from "./context";
 import { MemoDrive } from "./drive";
 import { readMemo, saveMemo } from "./memo";
 
@@ -31,10 +31,23 @@ function fixture() {
       return "OK";
     },
     async eval(_script: string, keys: string[], args: string[]) {
+      if (keys.length === 1 && args.length === 2) {
+        if (data.get(keys[0]) !== args[0]) { return 0; }
+        data.set(keys[0], args[1]);
+        return 1;
+      }
       if (keys.length === 1) {
         return data.get(keys[0]) === args[0] && data.delete(keys[0]) ? 1 : 0;
       }
-      const [grant, lock, head] = keys;
+      if (keys.length === 4 && args.length === 3) {
+        if (data.get(keys[2]) !== args[1] || (data.get(keys[3]) ?? "") !== args[2]) { return 0; }
+        const identity = keys.slice(0, 2);
+        if (identity.some(key => data.has(key) && data.get(key) !== args[0])) { return -1; }
+        identity.forEach(key => data.set(key, args[0]));
+        return 1;
+      }
+      const [grant, lock, head, generation] = keys;
+      if (generation && (data.get(generation) ?? "") !== args[4]) { return -1; }
       if (data.get(grant) !== args[0]) { return -1; }
       if (data.get(lock) !== args[1] || (data.get(head) ?? "") !== args[2]) { return 0; }
       data.set(head, args[3]);
@@ -45,7 +58,7 @@ function fixture() {
 
   function connect(owner: string = randomUUID()): MemoContext {
     const session = randomUUID();
-    const ctx = { store, owner, session, subject: owner };
+    const ctx = { store, owner, session, subject: owner, account: owner };
     data.set(grantKey(ctx), seal({ session, token: randomUUID(), expires: Date.now() + 60_000 }));
     return ctx;
   }
@@ -80,6 +93,61 @@ async function draft(ctx: MemoContext, text: string) {
 }
 
 describe("개인 Drive 메모 저장", () => {
+  it("다른 세션에서 연결 해제한 뒤 진행 중인 쓰기와 늦은 읽기를 거부한다", async () => {
+    const { ctx, data, afterUpload, read, files } = fixture();
+    const saved = await saveMemo(ctx, await draft(ctx, "변경 전"));
+    const input = await draft(ctx, "중지한 저장");
+    const generation = generationKey(ctx);
+    const before = data.get(memoKey(ctx, "head"));
+    afterUpload.mockImplementationOnce(async () => { data.set(generation, randomUUID()); });
+    await expect(saveMemo(ctx, input)).rejects.toMatchObject({ code: "expired" });
+    expect(data.get(memoKey(ctx, "head"))).toBe(before);
+    data.delete(generation);
+    read.mockImplementationOnce(async (_folder, id) => {
+      data.set(generation, randomUUID());
+      return { text: saved.text, version: files.get(id)!.version };
+    });
+    await expect(readMemo(ctx)).rejects.toMatchObject({ code: "expired" });
+  });
+
+  it("첫 업로드 도중 연결 해제 시 미확정 파일을 재연결 뒤 저장 완료로 표시하지 않는다", async () => {
+    const { ctx, data, afterUpload, connect, files } = fixture();
+    const input = await draft(ctx, "미확정");
+    afterUpload.mockImplementationOnce(async () => { data.delete(grantKey(ctx)); });
+    await expect(saveMemo(ctx, input)).rejects.toMatchObject({ code: "expired" });
+    const [[id, file]] = files;
+    vi.mocked(MemoDrive.prototype.pendingLocation).mockResolvedValue({ folder: file.folder, id, version: file.version });
+    const other = connect(ctx.owner);
+    expect(await readMemo(other)).toMatchObject({ connected: true, text: "", version: null });
+    expect(files.size).toBe(1);
+    await saveMemo(other, await draft(other, "내가 다시 저장한 메모"));
+    expect(files.get(id)?.text).toBe("미확정");
+    expect(new Set([...files.values()].map(row => row.folder)).size).toBe(1);
+  });
+
+  it("저장 전 잠금이 바뀌면 Drive 파일을 더 만들지 않는다", async () => {
+    const { ctx, data, allocate, files } = fixture();
+    await saveMemo(ctx, await draft(ctx, "원본"));
+    const input = await draft(ctx, "새 수정본");
+    allocate.mockImplementationOnce(async () => {
+      data.set(memoKey(ctx, "lock"), randomUUID());
+      return [randomUUID()];
+    });
+    await expect(saveMemo(ctx, input)).rejects.toMatchObject({ code: "conflict" });
+    expect(files.size).toBe(1);
+  });
+
+  it("같은 요청을 열 번 재전달해도 파일과 버전은 하나다", async () => {
+    const { ctx, files, write } = fixture();
+    const input = await draft(ctx, "합성 메모 ☕\r\n재시도");
+    const first = await saveMemo(ctx, input);
+    for (let index = 0; index < 10; index++) {
+      expect(await saveMemo(ctx, input)).toMatchObject({ text: input.text, version: first.version });
+    }
+    expect(files.size).toBe(1);
+    expect(write).toHaveBeenCalledTimes(1);
+  });
+
   it("첫 파일 업로드 후 위치 기록이 빠진 경우 기존 파일을 읽고 같은 폴더에서 수정한다", async () => {
     const { ctx, files, ensureFolder, write, data } = fixture();
     const folder = randomUUID();
@@ -176,6 +244,25 @@ describe("개인 Drive 메모 저장", () => {
     expect(read).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])("두 세션 중 먼저 저장한 쪽만 확정하고 두 초안을 수동 병합한다 (첫 기기 우선 %s)", async firstWins => {
+    const { ctx, connect, files } = fixture();
+    await saveMemo(ctx, await draft(ctx, "기존"));
+    const other = connect(ctx.owner);
+    const sessions = [ctx, other];
+    const drafts = await Promise.all(sessions.map((session, index) => draft(session, "기기 " + index)));
+    const [winner, loser] = firstWins ? [0, 1] : [1, 0];
+    await saveMemo(sessions[winner], drafts[winner]);
+    await expect(saveMemo(sessions[loser], drafts[loser])).rejects.toMatchObject({ code: "conflict" });
+    expect(files.size).toBe(2);
+    const latest = await readMemo(sessions[loser]);
+    if (!("ticket" in latest)) { throw new Error("Expected a connected memo"); }
+    expect(latest.text).toBe(drafts[winner].text);
+    const merged = latest.text + "\n" + drafts[loser].text;
+    await saveMemo(sessions[loser], { ...latest, text: merged });
+    expect(await readMemo(sessions[winner])).toMatchObject({ text: merged });
+    expect([...files.values()].map(row => row.text)).toEqual(["기존", drafts[winner].text, merged]);
+  });
+
   it("동시 저장을 잠금으로 막고 잠금 해제 후에도 이전 버전은 거부한다", async () => {
     const { ctx, connect, files, afterUpload } = fixture();
     await saveMemo(ctx, await draft(ctx, "원문"));
@@ -226,6 +313,34 @@ describe("개인 Drive 메모 저장", () => {
     if (change === "grant") { expect(await readMemo(ctx)).toEqual({ connected: false }); }
     else { expect(data.get(lock)).toBe(lease); }
     expect(await readMemo(connect(ctx.owner))).toMatchObject({ text: original.text, version: original.version });
+  });
+
+  it("확정 직후 새 파일의 공유를 발견하면 이전 확정본을 유지하고 후보를 다시 열지 않는다", async () => {
+    const { ctx, afterCommit, files, read, data } = fixture();
+    const previous = await saveMemo(ctx, await draft(ctx, "비공개 원본"));
+    const raw = data.get(memoKey(ctx, "head"));
+    afterCommit.mockImplementationOnce(async () => {
+      read.mockRejectedValueOnce(new MemoError("permission", 403, "sharing"));
+    });
+    await expect(saveMemo(ctx, await draft(ctx, "차단된 수정"))).rejects.toMatchObject({ code: "permission" });
+    expect(data.get(memoKey(ctx, "head")) === raw).toBe(true);
+    expect(await readMemo(ctx)).toMatchObject({ text: previous.text, version: previous.version });
+    expect(files.size).toBe(2);
+  });
+
+  it("최종 검사 대기 중에는 새 본문을 반환하지 않고 뒤늦은 실패로 후속 확정본을 덮지 않는다", async () => {
+    const { ctx, afterCommit, data, read } = fixture();
+    await saveMemo(ctx, await draft(ctx, "원본"));
+    const newer = randomUUID();
+    afterCommit.mockImplementationOnce(async () => {
+      await expect(readMemo(ctx)).rejects.toMatchObject({ code: "retry" });
+      read.mockImplementationOnce(async () => {
+        data.set(memoKey(ctx, "head"), newer);
+        throw new MemoError("permission");
+      });
+    });
+    await expect(saveMemo(ctx, await draft(ctx, "확인 중"))).rejects.toMatchObject({ code: "permission" });
+    expect(data.get(memoKey(ctx, "head")) === newer).toBe(true);
   });
 
   it("Drive에서 현재 버전이 바뀌었으면 새 파일 생성을 중단한다", async () => {

@@ -6,13 +6,19 @@ import { NextRequest, NextResponse } from "next/server";
 import { getAuthSiteOrigin, getGoogleIntegrationCallbackUrl } from "@/lib/auth/siteOrigin";
 import { encryptIntegrationCredentials, decryptIntegrationCredentials } from "@/lib/auth/integrationCrypto";
 import { MemoError } from "./common";
-import { grantKey, memoContext, memoKey, type MemoContext, type MemoGrant } from "./context";
+import { authState, memoContext, memoKey, storeGrant, type MemoContext } from "./context";
 
 const keys = createRemoteJWKSet(new URL("https://www.googleapis.com/oauth2/v3/certs"));
 const driveFile = "https://www.googleapis.com/auth/drive.file";
 const random = () => randomBytes(32).toString("base64url");
 const clientId = () => process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID!;
 const headers = { "Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer" };
+type Flow = Awaited<ReturnType<typeof authState>> & {
+  nonce: string;
+  verifier: string;
+  session: string;
+  expires: number;
+};
 
 function redirect(url: URL) {
   return NextResponse.redirect(url, { status: 303, headers });
@@ -30,8 +36,9 @@ export async function startMemoAuth(req: NextRequest, ctx: MemoContext) {
   const nonce = random();
   const verifier = random();
   const challenge = createHash("sha256").update(verifier).digest("base64url");
+  const flow: Flow = { nonce, verifier, session: ctx.session, expires: Date.now() + 300000, ...await authState(ctx) };
   const result = await ctx.store.set(memoKey(ctx, `flow:${ctx.session}:${state}`),
-    encryptIntegrationCredentials({ nonce, verifier }), { nx: true, ex: 300 });
+    encryptIntegrationCredentials(flow), { nx: true, ex: 300 });
   if (result !== "OK") {
     throw new MemoError("retry");
   }
@@ -53,7 +60,7 @@ export async function startMemoAuth(req: NextRequest, ctx: MemoContext) {
   return redirect(url);
 }
 
-async function exchange(ctx: MemoContext, code: string, origin: string, nonce: string, verifier: string) {
+async function exchange(ctx: MemoContext, code: string, origin: string, flow: Flow) {
   const response = await fetch("https://oauth2.googleapis.com/token", {
     method: "POST",
     body: new URLSearchParams({
@@ -61,7 +68,7 @@ async function exchange(ctx: MemoContext, code: string, origin: string, nonce: s
       client_secret: process.env.GOOGLE_CLIENT_SECRET!,
       grant_type: "authorization_code",
       redirect_uri: getGoogleIntegrationCallbackUrl(origin),
-      code_verifier: verifier,
+      code_verifier: flow.verifier,
       code,
     }),
     cache: "no-store",
@@ -88,7 +95,7 @@ async function exchange(ctx: MemoContext, code: string, origin: string, nonce: s
     maxTokenAge: 300,
     clockTolerance: 10,
   });
-  if (payload.nonce !== nonce || payload.sub !== ctx.subject ||
+  if (payload.nonce !== flow.nonce || payload.sub !== ctx.subject ||
       (payload.azp !== undefined && payload.azp !== clientId()) ||
       (Array.isArray(payload.aud) && payload.aud.length > 1 && payload.azp !== clientId())) {
     throw new MemoError("account");
@@ -102,11 +109,10 @@ async function exchange(ctx: MemoContext, code: string, origin: string, nonce: s
   if (!info.ok || (await info.json()).sub !== ctx.subject) {
     throw new MemoError("account");
   }
-  const ttl = Math.min(data.expires_in - 30, 3600);
-  const grant: MemoGrant = { token: data.access_token, session: ctx.session, expires: Date.now() + ttl * 1000 };
-  if (await ctx.store.set(grantKey(ctx), encryptIntegrationCredentials(grant), { ex: ttl }) !== "OK") {
-    throw new MemoError("retry");
+  if (flow.expires <= Date.now()) {
+    throw new MemoError("expired");
   }
+  await storeGrant(ctx, flow, data.access_token, Math.min(data.expires_in - 30, 3600));
 }
 
 export function authFailure(req: NextRequest, error: unknown) {
@@ -125,15 +131,19 @@ export async function finishMemoAuth(req: NextRequest) {
     }
     const ctx = await memoContext();
     const raw = await ctx.store.getdel<string>(memoKey(ctx, `flow:${ctx.session}:${state}`));
-    const flow = raw && decryptIntegrationCredentials<{nonce: string; verifier: string}>(raw);
-    if (!flow || !flow.nonce || !flow.verifier) {
+    const flow = raw && decryptIntegrationCredentials<Flow>(raw);
+    if (!flow || !flow.nonce || !flow.verifier || flow.session !== ctx.session || flow.expires <= Date.now()) {
+      throw new MemoError("expired");
+    }
+    const current = await authState(ctx);
+    if (flow.generation !== current.generation || flow.epoch !== current.epoch) {
       throw new MemoError("expired");
     }
     const code = searchParams.get("code");
     if (!code || searchParams.has("error")) {
       throw new MemoError("permission");
     }
-    await exchange(ctx, code, origin, flow.nonce, flow.verifier);
+    await exchange(ctx, code, origin, flow);
     return redirect(new URL("/drive-memo", origin));
   } catch (error) {
     return authFailure(req, error);

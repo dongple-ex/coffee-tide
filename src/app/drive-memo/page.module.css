@@ -110,7 +110,7 @@
   background: color-mix(in srgb, var(--text) 7%, var(--card));
 }
 
-.page :is(button, a, textarea):focus-visible {
+.page :is(button, a, textarea, pre):focus-visible {
   outline: 2px solid var(--text);
   outline-offset: 3px;
 }
@@ -181,6 +181,49 @@
   font-size: 0.92rem;
 }
 
+.prompt {
+  margin: 16px 0;
+  padding: 14px 18px;
+  border-radius: var(--radius);
+  background: var(--accent-dim);
+  font-size: 0.9rem;
+}
+
+.prompt p {
+  margin-top: 4px;
+}
+
+.prompt .actions,
+.comparison + .actions {
+  justify-content: flex-end;
+  margin: 8px 0;
+}
+
+.comparison {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+  font-size: 0.88rem;
+}
+
+.comparison .editor,
+.comparison pre {
+  height: clamp(180px, 34dvh, 460px);
+  margin: 8px 0;
+}
+
+.comparison pre {
+  overflow: auto;
+  padding: 0 12px;
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--text) 5%, transparent);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+  font-size: 1rem;
+  line-height: 2rem;
+}
+
 .welcome {
   min-height: 340px;
   display: grid;
@@ -220,6 +263,18 @@
   height: 24px;
   border-radius: 50%;
   background: white;
+}
+
+@media (max-width: 640px) {
+  .comparison {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+
+  .comparison pre {
+    height: auto;
+    max-height: 24dvh;
+  }
 }
 
 @media (max-width: 520px) {

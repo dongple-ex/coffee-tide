@@ -6,70 +6,8 @@ import { flushSync } from "react-dom";
 import { SESSION_EXPIRY_COOKIE } from "@/lib/auth/cookieNames";
 import { GoogleIcon } from "../components/brandIcons";
 import { UiIcon } from "../components/UiIcon";
+import { canSave, connectionProblem, disconnected, errors, MAX_LENGTH, runAction, type Action, type Issue, type View } from "./editor";
 import styles from "./page.module.css";
-
-const MAX_LENGTH = 16000;
-const errors = {
-  denied: "Drive 연결을 취소했습니다. 기존 로그인과 설정은 그대로 유지됩니다.",
-  disabled: "현재 이 계정에서는 시범 기능을 사용할 수 없습니다.",
-  auth: "로그인이 필요합니다. CoffeeTide에 로그인한 뒤 다시 시도해 주세요.",
-  account: "현재 계정으로 이 메모에 접근할 수 없습니다. 로그인한 계정을 확인해 주세요.",
-  expired: "Drive 연결이 만료되었습니다. 같은 Google 계정으로 다시 연결해 주세요.",
-  scope: "개인 메모를 저장하려면 Drive 접근 권한이 필요합니다.",
-  conflict: "Drive의 메모가 변경되었습니다. 초안을 내보낸 뒤 최신 메모를 다시 열어 주세요.",
-  permission: "메모 접근 권한을 확인할 수 없습니다. 권한을 복구한 뒤 다시 열어 주세요.",
-  quota: "Drive 저장 공간이 부족합니다. 공간을 확보한 뒤 다시 저장해 주세요.",
-  retry: "요청을 완료하지 못했습니다. 잠시 후 다시 시도해 주세요.",
-  invalid: "메모 내용을 확인해 주세요. 공백만 입력하거나 16,000자를 넘기면 저장할 수 없습니다.",
-  unavailable: "Drive 개인 메모에 연결할 수 없습니다. 잠시 후 다시 시도해 주세요.",
-};
-
-type Issue = keyof typeof errors;
-const permissionIssues = {
-  sharing: "전용 폴더나 파일에 소유자 외의 권한이 있습니다. 공유 상태를 확인해 주세요.",
-  inherited: "전용 폴더나 파일의 직접 소유 권한을 확인하지 못했습니다. 상위 폴더의 권한을 확인해 주세요.",
-  missing: "Drive에서 소유자의 권한 목록을 받지 못했습니다. 연결을 확인해 주세요.",
-  signature: "같은 이름의 폴더를 이 계정의 전용 폴더로 확인할 수 없습니다.",
-};
-type Memo = {
-  owner: string;
-  ticket: string;
-  version: string | null;
-  text: string;
-  draft: string;
-  blocked?: "conflict" | "permission" | "expired";
-};
-type Action = "open" | "save" | "resume";
-type View = { memo?: Memo; issue?: Issue; detail?: string; busy?: Action; locked?: boolean; disconnected?: boolean };
-
-class MemoFailure extends Error {
-  constructor(readonly issue: Issue, readonly detail?: string) {
-    super(issue);
-  }
-}
-
-async function requestMemo(signal: AbortSignal, status: boolean, save?: Memo) {
-  const response = await fetch(status ? "/api/drive-memo/status" : "/api/drive-memo", {
-    cache: "no-store",
-    signal,
-    ...(save && {
-      method: "PUT",
-      headers: { "Content-Type": "application/json", "X-CoffeeTide-Memo": "1" },
-      body: JSON.stringify({ text: save.draft, version: save.version, ticket: save.ticket }),
-    }),
-  });
-  const fallback = response.status === 401 ? "auth" : response.status === 403 ? "account" : "unavailable";
-  const data = await response.json().catch(() => {
-    throw new MemoFailure(fallback);
-  });
-  if (!response.ok) {
-    const issue = typeof data?.error === "string" && Object.hasOwn(errors, data.error) ? data.error : fallback;
-    const detail = issue === "permission" && typeof data?.detail === "string" && Object.hasOwn(permissionIssues, data.detail)
-      ? permissionIssues[data.detail as keyof typeof permissionIssues] : undefined;
-    throw new MemoFailure(issue, detail);
-  }
-  return data;
-}
 
 function exportDraft(text: string) {
   const link = document.createElement("a");
@@ -82,88 +20,27 @@ function exportDraft(text: string) {
 export default function DriveMemoPage() {
   const [view, setView] = useState<View>({ busy: "open" });
   const request = useRef<AbortController | null>(null);
+  const notifications = useRef<BroadcastChannel | null>(null);
   const { memo, busy, issue, locked } = view;
   const dirty = !!memo && memo.draft !== memo.text;
   const invalid = !!memo && (!memo.draft.trim() || memo.draft.length > MAX_LENGTH);
-  const canSave = dirty && !invalid && !memo.blocked && !locked && !busy;
 
   async function perform(action: Action, oauthError?: Issue) {
-    if (request.current || (action === "save" && !canSave)) {
-      return;
-    }
-    if (action === "open" && dirty && !window.confirm("저장하지 않은 초안을 버리고 Drive에서 다시 열까요? 초안을 보관하려면 취소 후 내보내세요.")) {
+    if (request.current || document.hidden || (action === "save" && !canSave(view))) {
       return;
     }
     const controller = new AbortController();
-    const { signal } = controller;
     request.current = controller;
-    const resume = action === "resume" && !!memo;
-    let verified = !resume;
-    setView({ ...view, busy: action, locked: resume || locked });
+    const conceal = action === "resume" || action === "disconnect" || locked;
+    setView({ ...view, busy: action, locked: conceal });
     try {
-      if (memo) {
-        const status = await requestMemo(signal, true);
-        if (signal.aborted) {
-          return;
-        }
-        if (status?.enabled !== true) {
-          throw new MemoFailure("disabled");
-        }
-        if (status.owner !== memo.owner) {
-          throw new MemoFailure("account");
-        }
-        verified = true;
-        if (resume && memo.blocked === "permission") {
-          setView({ memo, issue: "permission" });
-          return;
-        }
-        if (status.connected !== true) {
-          throw new MemoFailure("expired");
-        }
-        if (resume && !memo.blocked && (!issue || ["quota", "retry", "invalid"].includes(issue))) {
-          setView({ memo, issue });
-          return;
+      const result = await runAction(view, action, controller.signal, oauthError, exportDraft);
+      if (!controller.signal.aborted && !document.hidden) {
+        setView(result);
+        if (action === "disconnect" && result.issue === "paused") {
+          notifications.current?.postMessage("disconnect");
         }
       }
-      const data = await requestMemo(signal, false, action === "save" ? memo : undefined);
-      if (signal.aborted) {
-        return;
-      }
-      if (data?.connected === false) {
-        if (memo) {
-          throw new MemoFailure("expired");
-        }
-        setView({ issue: oauthError, disconnected: true });
-        return;
-      }
-      if (data?.connected !== true || typeof data.owner !== "string" || !data.owner ||
-          typeof data.ticket !== "string" || !data.ticket || typeof data.text !== "string" ||
-          (data.version !== null && typeof data.version !== "string")) {
-        throw new MemoFailure("unavailable");
-      }
-      if (memo && data.owner !== memo.owner) {
-        throw new MemoFailure("account");
-      }
-      if (action === "save" && (data.version === null || data.text !== memo?.draft)) {
-        throw new MemoFailure("retry");
-      }
-      if (resume && dirty && memo.version !== data.version && memo.draft !== data.text) {
-        throw new MemoFailure("conflict");
-      }
-      const draft = resume && dirty ? memo.draft : data.text;
-      setView({ memo: { text: data.text, version: data.version, ticket: data.ticket, owner: data.owner, draft }, issue: oauthError });
-    } catch (error) {
-      if (signal.aborted) {
-        return;
-      }
-      const failure = error instanceof MemoFailure ? error.issue : "unavailable";
-      const code = oauthError && failure === "expired" ? oauthError : failure;
-      const block = code === "permission" || memo?.blocked === "permission" ? "permission"
-        : code === "conflict" ? "conflict"
-        : code === "expired" || code === "scope" ? "expired" : memo?.blocked;
-      const hide = !verified || ["auth", "disabled", "account", "permission"].includes(code);
-      setView({ memo: memo && { ...memo, blocked: block }, issue: code, locked: hide,
-        detail: error instanceof MemoFailure ? error.detail : undefined });
     } finally {
       if (request.current === controller) {
         request.current = null;
@@ -189,18 +66,21 @@ export default function DriveMemoPage() {
   useEffect(() => {
     let active = true;
     queueMicrotask(() => {
-      if (active) {
+      if (active && !document.hidden) {
         start();
       }
     });
-    function lock(logout = false) {
+    function lock(reason?: Issue) {
       request.current?.abort();
       request.current = null;
       flushSync(() => setView((current) => ({
         ...current,
         busy: undefined,
+        binding: undefined,
+        confirming: false,
         locked: true,
-        issue: logout ? "auth" : current.busy === "save" ? "retry" : current.issue,
+        issue: reason ?? (current.busy === "save" ? "retry" : current.issue),
+        disconnected: reason === "paused",
       })));
     }
     const conceal = () => lock();
@@ -211,16 +91,19 @@ export default function DriveMemoPage() {
       }
     };
     const channel = typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("ct-drive-memo") : null;
+    notifications.current = channel;
     if (channel) {
       channel.onmessage = (event) => {
         if (event.data === "logout") {
-          lock(true);
+          lock("auth");
+        } else if (event.data === "disconnect") {
+          lock("paused");
         }
       };
     }
     const cookiesChanged = (event: CookieChangeEvent) => {
       if (event.deleted.some(({ name }) => name === SESSION_EXPIRY_COOKIE)) {
-        lock(true);
+        lock("auth");
       } else if (event.changed.some(({ name }) => name === SESSION_EXPIRY_COOKIE)) {
         conceal();
         if (!document.hidden) {
@@ -237,6 +120,7 @@ export default function DriveMemoPage() {
       active = false;
       request.current?.abort();
       request.current = null;
+      notifications.current = null;
       channel?.close();
       window.cookieStore?.removeEventListener("change", cookiesChanged);
       window.removeEventListener("keydown", onKey);
@@ -245,6 +129,41 @@ export default function DriveMemoPage() {
       document.removeEventListener("visibilitychange", visibility);
     };
   }, []);
+
+  const watchOwner = !locked ? memo?.owner : undefined;
+  const watchConnection = !locked ? memo?.connection : undefined;
+  useEffect(() => {
+    if (!watchOwner || !watchConnection) {
+      return;
+    }
+    const binding = { owner: watchOwner, connection: watchConnection };
+    const controller = new AbortController();
+    let checking = false;
+    async function inspect() {
+      if (document.hidden || checking || request.current) {
+        return;
+      }
+      checking = true;
+      const problem = await connectionProblem(controller.signal, binding);
+      checking = false;
+      if (!problem || controller.signal.aborted || request.current) {
+        return;
+      }
+      setView(current => {
+        if (current.locked || current.busy || current.memo?.connection !== binding.connection) {
+          return current;
+        }
+        return { memo: current.memo, issue: problem, locked: true, disconnected: disconnected(problem) };
+      });
+    }
+    const timer = window.setInterval(inspect, 60000);
+    window.addEventListener("focus", inspect);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+      window.removeEventListener("focus", inspect);
+    };
+  }, [watchOwner, watchConnection]);
 
   useEffect(() => {
     if (!dirty) {
@@ -259,15 +178,33 @@ export default function DriveMemoPage() {
   }, [dirty]);
 
   const editor = !locked && !!memo;
-  const connect = !busy && (view.disconnected || issue === "denied" || issue === "expired" || issue === "scope");
-  const status = busy === "save" ? "저장 중" : busy ? "다시 여는 중"
-    : memo?.blocked === "permission" ? "본문 접근 제한"
-    : dirty ? "저장하지 않음" : memo?.version === null ? "새 메모" : "Drive에 저장됨";
+  const owner = memo?.owner ?? view.owner;
+  const connect = !busy && view.disconnected;
+  const status = busy === "save" ? "저장 중" : busy === "export" ? "본인 확인 중" : busy ? "다시 여는 중"
+    : memo?.comparing ? "편집 충돌" : dirty ? "저장하지 않음" : memo?.version === null ? "새 메모" : "Drive에 저장됨";
+  const disconnectButton = (
+    <button type="button" disabled={!!busy} aria-expanded={!!view.confirming}
+      onClick={() => setView({ ...view, confirming: !view.confirming })}>
+      연결 해제
+    </button>
+  );
+  const confirmation = view.confirming && (
+    <div className={styles.prompt}>
+      <strong>모든 기기에서 개인 메모의 Drive 연결을 해제할까요?</strong>
+      <p>Drive 파일과 Google 로그인, 다른 연동은 유지됩니다.</p>
+      {dirty && <p>초안은 이 창에만 남습니다. 창을 닫으려면 먼저 내보내세요.</p>}
+      <div className={styles.actions}>
+        <button type="button" disabled={!!busy} onClick={() => setView({ ...view, confirming: false })}>취소</button>
+        <button type="button" disabled={!!busy} className={styles.primary} onClick={() => void perform("disconnect")}>해제 확인</button>
+      </div>
+    </div>
+  );
   const connectForm = (
     <form action="/api/drive-memo/connect" method="post" target={memo ? "_blank" : undefined} rel="noopener">
+      {owner && <input type="hidden" name="owner" value={owner} />}
       <button className={styles.primary} type="submit">
         <span className={styles.google} aria-hidden="true"><GoogleIcon size={16} /></span>
-        {memo ? "Drive 다시 연결" : "Google Drive 연결"}
+        {memo || issue === "paused" ? "Drive 다시 연결" : "Google Drive 연결"}
       </button>
     </form>
   );
@@ -297,20 +234,29 @@ export default function DriveMemoPage() {
                 <button type="button" onClick={() => void perform("open")} disabled={!!busy}>
                   <UiIcon name="refresh" size={16} />다시 열기
                 </button>
-                <button type="button" onClick={() => exportDraft(memo.draft)} disabled={!memo.draft || (memo.blocked === "permission" && !dirty)}>
+                <button type="button" onClick={() => void perform("export")} disabled={!!busy || !memo.draft}>
                   <UiIcon name="download" size={16} />내보내기
                 </button>
+                {disconnectButton}
               </div>
             </div>
+            {confirmation}
             {issue && !busy && <p className={styles.notice} role="alert">{errors[issue]}</p>}
-            {(memo.blocked === "expired" || issue === "expired" || issue === "scope") && !busy && (
-              <div className={styles.actions}>
-                {connectForm}
-                <button type="button" onClick={() => void perform("resume")}>연결 확인</button>
+            {memo.comparing && (
+              <div className={styles.prompt}>
+                <strong role="alert">다른 편집 내용이 있습니다. 내 초안은 그대로 남아 있습니다.</strong>
+                <p>Drive 최신본과 비교해 내 초안을 직접 수정한 뒤 ‘병합 완료’를 누르고 저장하세요.</p>
               </div>
             )}
-            {memo.blocked !== "permission" && (
-              <>
+            <div className={memo.comparing ? styles.comparison : undefined}>
+              {memo.comparing && (
+                <div>
+                  <strong>Drive 최신본</strong>
+                  <pre tabIndex={0} role="region" aria-label="Drive 최신본">{memo.text || "저장된 내용 없음"}</pre>
+                </div>
+              )}
+              <div>
+                {memo.comparing && <strong>내 초안</strong>}
                 <textarea
                   className={styles.editor}
                   aria-label="메모 내용"
@@ -321,27 +267,36 @@ export default function DriveMemoPage() {
                   readOnly={!!busy}
                   autoComplete="off"
                   spellCheck={false}
-                  onChange={(event) => setView({
-                    memo: { ...memo, draft: event.target.value },
-                    issue: memo.blocked ? issue : undefined,
-                  })}
+                  onChange={(event) => setView({ memo: { ...memo, draft: event.target.value } })}
                 />
-                <div className={styles.footer}>
-                  <span id="memo-count" className={dirty && invalid ? styles.invalid : undefined}>
-                    {dirty && !memo.draft.trim() ? "공백 외에 한 글자 이상 입력해 주세요." : `${memo.draft.length.toLocaleString("ko-KR")} / 16,000자`}
-                    {memo.draft.length > MAX_LENGTH && " · 글자 수를 줄여 주세요."}
-                  </span>
-                  <button type="button" className={styles.primary} disabled={!canSave} onClick={() => void perform("save")} aria-keyshortcuts="Control+S Meta+S">
-                    {busy === "save" ? "저장 중" : "저장"}
-                  </button>
-                </div>
-              </>
+              </div>
+            </div>
+            {memo.comparing && (
+              <div className={styles.actions}>
+                <button type="button" disabled={!!busy} onClick={() => {
+                  if (!dirty || window.confirm("내 초안을 버리고 Drive 최신본을 사용할까요? 초안을 보관하려면 취소 후 내보내세요.")) {
+                    setView({ memo: { ...memo, draft: memo.text, comparing: false } });
+                  }
+                }}>최신본 사용</button>
+                <button type="button" disabled={!!busy} className={styles.primary} onClick={() => {
+                  setView({ memo: { ...memo, comparing: false } });
+                }}>병합 완료</button>
+              </div>
             )}
+            <div className={styles.footer}>
+              <span id="memo-count" className={dirty && invalid ? styles.invalid : undefined}>
+                {dirty && !memo.draft.trim() ? "공백 외에 한 글자 이상 입력해 주세요." : `${memo.draft.length.toLocaleString("ko-KR")} / 16,000자`}
+                {memo.draft.length > MAX_LENGTH && " · 글자 수를 줄여 주세요."}
+              </span>
+              <button type="button" className={styles.primary} disabled={!canSave(view)} onClick={() => void perform("save")} aria-keyshortcuts="Control+S Meta+S">
+                {busy === "save" ? "저장 중" : "저장"}
+              </button>
+            </div>
           </>
         ) : (
           <div className={styles.welcome}>
             <span className={styles.symbol}><UiIcon name={busy ? "refresh" : "chapters"} size={32} /></span>
-            {busy ? <p role="status">{busy === "resume" ? "계정을 확인하는 중입니다." : "메모를 불러오는 중입니다."}</p> : (
+            {busy ? <p role="status">{busy === "disconnect" ? "연결을 해제하는 중입니다." : busy === "open" ? "메모를 불러오는 중입니다." : "계정을 확인하는 중입니다."}</p> : (
               <>
                 {issue ? <p role="alert">{view.detail ?? errors[issue]}</p> : (
                   <>
@@ -350,15 +305,23 @@ export default function DriveMemoPage() {
                     <p>저장할 때마다 내 Drive의 전용 폴더에 새 텍스트 파일로 버전을 보관합니다. 이 폴더와 파일은 공유하지 마세요.</p>
                   </>
                 )}
+                {connect && memo && (
+                  <p>이 창을 닫지 마세요. 새 창에서 같은 계정으로 연결한 뒤 여기에서 ‘연결 확인’을 누르세요.<br />새 창이 열리지 않으면 팝업을 허용한 뒤 다시 시도하세요.</p>
+                )}
                 <div className={styles.actions}>
                   {connect && connectForm}
+                  {view.binding && disconnectButton}
                   {issue === "auth" && <Link className={styles.primary} href="/" target="_blank" rel="noopener" prefetch={false}>로그인하기</Link>}
+                  {dirty && (issue === "permission" || issue === "expired") && (
+                    <button type="button" onClick={() => void perform("export")}>본인 확인 후 초안 내보내기</button>
+                  )}
                   {issue && (!connect || memo) && (
                     <button type="button" onClick={() => void perform("resume")}>
-                      {issue === "permission" && dirty ? "초안 내보내기 전 본인 확인" : "다시 시도"}
+                      {connect ? "연결 확인" : "다시 시도"}
                     </button>
                   )}
                 </div>
+                {view.binding && confirmation}
               </>
             )}
           </div>

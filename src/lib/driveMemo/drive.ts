@@ -67,9 +67,16 @@ class AdvancedVersion extends MemoError {
 export class MemoDrive {
   private identity?: { permissionId: string; root: string; implicitRoot: boolean };
 
-  constructor(private readonly token: string, private readonly owner: string) {}
+  constructor(
+    private readonly token: string,
+    private readonly owner: string,
+    private readonly checkAccess?: () => Promise<void>,
+  ) {}
 
   private async request(path: string, init?: RequestInit): Promise<Response> {
+    if (init?.method || path.endsWith("?alt=media")) {
+      await this.checkAccess?.();
+    }
     const prefix = path.startsWith("upload/") || path.startsWith("drive/v2/") ? "/" : "/drive/v3/";
     const response = await fetch(`${API}${prefix}${path}`, {
       ...init,
@@ -196,7 +203,7 @@ export class MemoDrive {
     }
   }
 
-  async pendingLocation(requireEmpty = false) {
+  async pendingLocation(requireEmpty = false, legacyOnly = false) {
     const query = new URLSearchParams({
       q: `trashed = false and mimeType = '${FOLDER}' and name = '${FOLDER_NAME}'`,
       fields: "nextPageToken,incompleteSearch,files(id)",
@@ -227,6 +234,9 @@ export class MemoDrive {
     const file = contents.files[0].id;
     checkId(file);
     const item = await this.memo(id, file);
+    if (legacyOnly && item.appProperties.ctRequiresHead) {
+      throw new MemoError("conflict");
+    }
     return { folder: id, id: file, version: item.version };
   }
 
@@ -327,7 +337,7 @@ export class MemoDrive {
     const ctDigest = digest(text);
     const metadata = {
       id, name: `memo-${id}.txt`, mimeType: "text/plain", parents: implicitRoot ? undefined : [root],
-      appProperties: { ctDigest, ctMemo: signature("memo", this.owner, folder, id, ctDigest) },
+      appProperties: { ctDigest, ctMemo: signature("memo", this.owner, folder, id, ctDigest), ctRequiresHead: "1" },
     };
     const boundary = randomUUID();
     const body = [

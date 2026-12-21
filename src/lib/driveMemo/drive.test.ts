@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { digest } from "./common";
+import { digest, MemoError } from "./common";
 import { MemoDrive } from "./drive";
 
 const token = randomUUID();
@@ -122,6 +122,28 @@ describe("MemoDrive", () => {
     await expect(drive.readCommitted(folder, file, "2")).rejects.toMatchObject({ code: "conflict" });
     memo.shared = true;
     await expect(drive.readCommitted(folder, file, "2")).rejects.toMatchObject({ code: "permission" });
+  });
+
+  it("확정 위치가 필요한 새 파일은 기록 유실 시 이전 방식으로 자동 승계하지 않는다", async () => {
+    const { drive, reads } = await saved();
+    await expect(drive.pendingLocation(false, true)).rejects.toMatchObject({ code: "conflict" });
+    expect(reads()).toHaveLength(0);
+  });
+
+  it("파일 이동과 다운로드 직전 권한이 사라지면 본문을 전송하지 않는다", async () => {
+    const { drive, moves, reads, contents } = mockDrive();
+    await drive.ensureFolder(folder);
+    const expired = async (): Promise<void> => { throw new MemoError("expired"); };
+    const guard = vi.fn(expired).mockResolvedValueOnce(undefined);
+    const interrupted = new MemoDrive(token, owner, guard);
+    await expect(interrupted.write(folder, file, text)).rejects.toMatchObject({ code: "expired" });
+    expect(moves()).toHaveLength(0);
+    expect(contents.size).toBe(1);
+    const version = await drive.write(folder, file, text);
+    const count = reads().length;
+    await expect(interrupted.read(folder, file, version)).rejects.toMatchObject({ code: "expired" });
+    expect(reads()).toHaveLength(count);
+    expect(moves()).toHaveLength(1);
   });
 
   it("이동 응답보다 최신 버전은 재검증하고 중단된 첫 파일 한 개만 복구한다", async () => {

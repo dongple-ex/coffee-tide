@@ -5,10 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GET as callback } from "@/app/api/auth/google/callback/route";
 import { GET as googleSignIn } from "@/app/api/auth/google/signin/route";
 import { POST as connect } from "@/app/api/drive-memo/connect/route";
+import { POST as disconnect } from "@/app/api/drive-memo/disconnect/route";
 import { GET as status } from "@/app/api/drive-memo/status/route";
 import { GET as read, PUT as save } from "@/app/api/drive-memo/route";
 import { OAUTH_STATE_COOKIE } from "@/lib/auth/cookieNames";
-import { endMemoSession, getGrant, memoContext } from "./context";
+import { encryptIntegrationCredentials } from "@/lib/auth/integrationCrypto";
+import { endMemoSession, getGrant, grantKey, memoContext, memoKey } from "./context";
 
 const mocks = vi.hoisted(() => ({
   auth: vi.fn(),
@@ -26,22 +28,52 @@ vi.mock("@/lib/auth/integrationStore", () => ({
 const records = new Map<string, { value: string; expires: number }>();
 vi.mock("@upstash/redis", () => ({
   Redis: class {
-    set(key: string, value: string, options: { ex: number; nx?: boolean }) {
-      if (options.nx && this.get(key)) { return null; }
-      records.set(key, { value, expires: Date.now() + options.ex * 1000 });
+    set(key: string, value: string, options?: { ex: number; nx?: boolean }) {
+      if (options?.nx && this.get(key)) { return null; }
+      records.set(key, { value, expires: options ? Date.now() + options.ex * 1000 : Infinity });
       return "OK";
     }
     get(key: string) {
       const record = records.get(key);
       return record && record.expires > Date.now() ? record.value : null;
     }
+    getex(key: string, options: { ex: number }) {
+      const value = this.get(key);
+      if (value) { this.set(key, value, options); }
+      return value;
+    }
     getdel(key: string) {
       const value = this.get(key);
       records.delete(key);
       return value;
     }
-    del(key: string) {
-      return Number(records.delete(key));
+    eval(_script: string, keys: string[], args: string[]) {
+      const [first, second, grant, generation, epoch] = keys;
+      if (first.includes(":{identity}:account:") && second.includes(":{identity}:subject:")) {
+        if ((this.get(generation) ?? "") !== args[2]) { return 0; }
+        if (epoch ? (this.get(epoch) ?? "") !== args[3] : this.get(grant) !== args[1]) { return 0; }
+        if ([first, second].some(key => this.get(key) && this.get(key) !== args[0])) { return -1; }
+        this.set(first, args[0]);
+        this.set(second, args[0]);
+        if (epoch) {
+          if (args[4] !== args[2]) { this.set(generation, args[4]); }
+          this.set(epoch, args[5], { ex: 900 });
+          this.set(grant, args[1], { ex: Number(args[6]) });
+        }
+        return 1;
+      }
+      if (first.includes(":epoch:") && second.includes(":grant:")) {
+        this.set(first, args[0], { ex: 900 });
+        records.delete(second);
+        return 1;
+      }
+      if (!first.endsWith(":generation")) { throw new Error("Unexpected Redis script"); }
+      if ((this.get(first) ?? "") !== args[0]) { return 0; }
+      if (!second.includes(":grant:")) { throw new Error("Unexpected Redis key"); }
+      if (this.get(second) !== args[1]) { return 0; }
+      this.set(first, args[2]);
+      records.delete(second);
+      return 1;
     }
   },
 }));
@@ -270,6 +302,229 @@ describe("개인 Drive 동의", () => {
 });
 
 const statusRequest = (suffix = "") => new NextRequest(origin + "/api/drive-memo/status" + suffix);
+const currentStatus = async () => (await status(statusRequest())).json();
+const pause = (body: unknown, from = origin, marker = "1", mime = "application/json") =>
+  disconnect(new NextRequest(origin + "/api/drive-memo/disconnect", {
+    method: "POST", headers: { Origin: from, "Content-Type": mime, "X-CoffeeTide-Memo": marker },
+    body: JSON.stringify(body),
+  }));
+
+async function holdExchange({ token, finish }: Awaited<ReturnType<typeof authorize>>) {
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const exchange = token.getMockImplementation()!;
+  token.mockImplementationOnce(async () => {
+    started.resolve();
+    await release.promise;
+    return exchange();
+  });
+  const late = finish();
+  await started.promise;
+  return { late, release: release.resolve };
+}
+
+describe("개인 메모 연결 격리", () => {
+  it("현재 로그인한 사용자가 아닌 다른 계정의 초안에서 보낸 연결 폼을 거부한다", async () => {
+    const req = new NextRequest(origin + "/api/drive-memo/connect", {
+      method: "POST", headers: { origin }, body: new URLSearchParams({ owner: randomUUID() }),
+    });
+    expectMemoRedirect(await connect(req), "account");
+    expect(records.size).toBe(0);
+    expect(http).not.toHaveBeenCalled();
+  });
+
+  it("본인의 폼만 Google 동의로 보내며 기존 빈 폼도 허용한다", async () => {
+    const { owner } = await currentStatus();
+    for (const body of [new URLSearchParams({ owner }), new URLSearchParams()]) {
+      const result = await connect(new NextRequest(origin + "/api/drive-memo/connect", {
+        method: "POST", headers: { origin }, body,
+      }));
+      expect(new URL(result.headers.get("location")!).hostname).toBe("accounts.google.com");
+    }
+    const duplicate = new URLSearchParams({ owner });
+    duplicate.append("owner", randomUUID());
+    expectMemoRedirect(await connect(new NextRequest(origin + "/api/drive-memo/connect", {
+      method: "POST", headers: { origin }, body: duplicate,
+    })), "account");
+  });
+
+  it("같은 Google 주체에 둘 이상의 사용자 UUID를 연결하지 않는다", async () => {
+    const secondUser = randomUUID();
+    vi.stubEnv("DRIVE_MEMO_PILOT_USER_IDS", [user, secondUser].join(","));
+    const first = await authorize();
+    expectMemoRedirect(await first.finish());
+    const ctx = await memoContext();
+    const grant = await getGrant(ctx);
+    login(secondUser, randomUUID());
+    const second = await authorize();
+    expectMemoRedirect(await second.finish(), "account");
+    expect(await getGrant(await memoContext())).toBeNull();
+    expect(await getGrant(ctx)).toEqual(grant);
+  });
+
+  it("같은 사용자 UUID에 다른 Google 주체를 연결하지 않는다", async () => {
+    const first = await authorize();
+    expectMemoRedirect(await first.finish());
+    const other = randomUUID();
+    login(user, randomUUID(), user, other);
+    const second = await authorize();
+    second.claims.sub = other;
+    second.info.sub = other;
+    expectMemoRedirect(await second.finish(), "account");
+    expect(await getGrant(await memoContext())).toBeNull();
+  });
+
+  it("토큰 교환 중 로그아웃하면 늦게 돌아온 자격정보를 저장하지 않는다", async () => {
+    const { late, release } = await holdExchange(await authorize());
+    await endMemoSession();
+    release();
+    expectMemoRedirect(await late, "expired");
+    expect(await getGrant(await memoContext())).toBeNull();
+    expect([...records.keys()].filter(key => key.includes(":{identity}:"))).toHaveLength(0);
+    const second = randomUUID();
+    vi.stubEnv("DRIVE_MEMO_PILOT_USER_IDS", [user, second].join(","));
+    login(second, randomUUID());
+    expectMemoRedirect(await (await authorize()).finish());
+    expect((await currentStatus()).connected).toBe(true);
+  });
+
+  it("승인된 다른 UUID가 같은 Google 주체의 토큰을 동시에 등록해도 하나만 연결한다", async () => {
+    const secondUser = randomUUID();
+    vi.stubEnv("DRIVE_MEMO_PILOT_USER_IDS", [user, secondUser].join(","));
+    const firstCtx = await memoContext();
+    const { late, release } = await holdExchange(await authorize());
+    login(secondUser, randomUUID());
+    const second = await authorize();
+    try {
+      expectMemoRedirect(await second.finish());
+    } finally {
+      release();
+    }
+    expectMemoRedirect(await late, "account");
+    expect(await getGrant(firstCtx)).toBeNull();
+    expect(await getGrant(await memoContext())).not.toBeNull();
+    expect([...records.keys()].filter(key => key.includes(":grant:"))).toHaveLength(1);
+  });
+
+  it("해제 시 출처·전용 헤더·로그인·소유자와 연결값을 확인하고 다른 계정의 요청을 거부한다", async () => {
+    expectMemoRedirect(await (await authorize()).finish());
+    const before = await currentStatus();
+    expect(before.connection).toMatch(/^[\w-]{43}$/);
+    expect(JSON.stringify(before)).not.toContain(access);
+    expect((await pause(before, "https://other.invalid")).status).toBe(403);
+    expect((await pause(before, origin, "")).status).toBe(400);
+    expect((await pause(before, origin, "1", "text/plain")).status).toBe(400);
+    expect((await pause({ owner: before.owner })).status).toBe(400);
+    expect((await pause({ owner: randomUUID(), connection: before.connection })).status).toBe(403);
+    expect((await pause({ owner: before.owner, connection: randomUUID() })).status).toBe(401);
+    mocks.auth.mockResolvedValueOnce({ ok: false });
+    expect((await pause(before)).status).toBe(401);
+    const other = randomUUID();
+    vi.stubEnv("DRIVE_MEMO_PILOT_USER_IDS", [user, other].join(","));
+    login(other, randomUUID(), other, randomUUID());
+    expect((await pause(before)).status).toBe(403);
+    login(user, session);
+    expect(await currentStatus()).toEqual(before);
+  });
+
+  it("시범 메모 해제는 모든 기기의 이전 권한과 대기 중 동의만 막고 파일 위치를 보존한다", async () => {
+    expectMemoRedirect(await (await authorize()).finish());
+    const firstCtx = await memoContext();
+    const first = await currentStatus();
+    const head = memoKey(firstCtx, "head");
+    const pointer = randomUUID();
+    records.set(head, { value: pointer, expires: Infinity });
+    login(user, randomUUID());
+    expectMemoRedirect(await (await authorize()).finish());
+    const second = await currentStatus();
+    expect(second.owner).toBe(first.owner);
+    expect(second.connection).not.toBe(first.connection);
+    expect(await getGrant(firstCtx)).not.toBeNull();
+    const pending = await authorize();
+    const calls = http.mock.calls.length;
+    const res = await pause({ owner: second.owner, connection: second.connection });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toContain("no-store");
+    expect(await res.json()).toEqual({ connected: false, owner: first.owner });
+    expect(records.get(head)?.value).toBe(pointer);
+    expect(await getGrant(firstCtx)).toBeNull();
+    expect(await currentStatus()).toEqual({ enabled: true, owner: first.owner, connected: false, paused: true });
+    expect(await (await read()).json()).toEqual({ owner: first.owner, connected: false, paused: true });
+    expectMemoRedirect(await pending.finish(), "expired");
+    expect(http).toHaveBeenCalledTimes(calls);
+    expectMemoRedirect(await (await authorize()).finish());
+    const again = await currentStatus();
+    expect(again.connected).toBe(true);
+    expect(again.connection).not.toBe(second.connection);
+    expect(await getGrant(firstCtx)).toBeNull();
+    expect((await pause(second)).status).toBe(401);
+    expect(await currentStatus()).toEqual(again);
+    expect(records.get(head)?.value).toBe(pointer);
+  });
+
+  it("다른 세션의 인증 교환 도중 해제해도 늦은 콜백이 권한을 복원하지 못한다", async () => {
+    expectMemoRedirect(await (await authorize()).finish());
+    const first = await currentStatus();
+    login(user, randomUUID());
+    const secondCtx = await memoContext();
+    const { late, release } = await holdExchange(await authorize());
+    login(user, session);
+    try {
+      expect((await pause(first)).status).toBe(200);
+    } finally {
+      release();
+    }
+    expectMemoRedirect(await late, "expired");
+    expect(await getGrant(secondCtx)).toBeNull();
+    expect(await currentStatus()).toMatchObject({ paused: true, connected: false });
+    expect(records.has(grantKey(secondCtx))).toBe(false);
+  });
+
+  it("같은 세션의 이전 동의 응답을 재생해도 지금 연결된 권한을 덮어쓰지 않는다", async () => {
+    const older = await authorize();
+    const latest = await authorize();
+    expectMemoRedirect(await latest.finish());
+    const current = await currentStatus();
+    expectMemoRedirect(await older.finish(), "expired");
+    expect(latest.token).toHaveBeenCalledTimes(1);
+    expect(await currentStatus()).toEqual(current);
+  });
+
+  it("정상적인 재연결 중에는 세션 순번이 자연 만료되지 않는다", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    expectMemoRedirect(await (await authorize()).finish());
+    const first = await currentStatus();
+    vi.setSystemTime(Date.now() + 899000);
+    const next = await authorize();
+    vi.setSystemTime(Date.now() + 5000);
+    expectMemoRedirect(await next.finish());
+    expect((await currentStatus()).connection).not.toBe(first.connection);
+  });
+
+  it("기존 형식의 유효한 연결은 유지하며 해제 후에는 이전 권한을 다시 사용하지 않는다", async () => {
+    const ctx = await memoContext();
+    const expires = Date.now() + 60_000;
+    const legacy = { value: encryptIntegrationCredentials({ token: access, session: ctx.session, expires }), expires };
+    records.set(grantKey(ctx), legacy);
+    const before = await currentStatus();
+    expect(before.connected).toBe(true);
+    expect((await pause(before)).status).toBe(200);
+    records.set(grantKey(ctx), legacy);
+    expect(await getGrant(ctx)).toBeNull();
+    expect(await currentStatus()).toMatchObject({ connected: false, paused: true });
+  });
+
+  it("구버전 연결을 확인하는 순간 자격정보가 제거되면 소유자도 등록하지 않는다", async () => {
+    const ctx = await memoContext();
+    const expires = Date.now() + 60_000;
+    const raw = encryptIntegrationCredentials({ token: access, session: ctx.session, expires });
+    records.set(grantKey(ctx), { value: raw, expires });
+    const reading = getGrant(ctx);
+    records.delete(grantKey(ctx));
+    expect(await reading).toBeNull();
+    expect([...records.keys()].filter(key => key.includes(":{identity}:"))).toHaveLength(0);
+  });
+});
 
 it("세션을 닫으면 저장 권한이 사라지고 같은 계정의 초안 확인용 식별값은 유지된다", async () => {
   const { finish } = await authorize();
@@ -277,8 +532,10 @@ it("세션을 닫으면 저장 권한이 사라지고 같은 계정의 초안 �
   const before = await (await status(statusRequest())).json();
   expect(before.connected).toBe(true);
   await endMemoSession();
-  expect(await (await status(statusRequest())).json()).toEqual({ enabled: true, connected: false, owner: before.owner });
-  expect(await (await read()).json()).toEqual({ connected: false });
+  expect(await (await status(statusRequest())).json()).toEqual({
+    enabled: true, connected: false, owner: before.owner, paused: false,
+  });
+  expect(await (await read()).json()).toEqual({ connected: false, owner: before.owner, paused: false });
 });
 
 it("본인 등록값은 단독으로 권한을 주지 않으며 시범 계정과 Google 주체가 모두 일치해야 한다", async () => {
@@ -292,7 +549,7 @@ it("본인 등록값은 단독으로 권한을 주지 않으며 시범 계정과
   expect((await read()).status).toBe(403);
   vi.stubEnv("DRIVE_MEMO_PILOT_USER_IDS", registration);
   expect(await (await status(statusRequest())).json()).toMatchObject({ enabled: true, connected: false });
-  expect(await (await read()).json()).toEqual({ connected: false });
+  expect(await (await read()).json()).toEqual({ connected: false, owner: (await memoContext()).owner, paused: false });
   login(user, randomUUID(), user, randomUUID());
   expect((await read()).status).toBe(403);
   login(randomUUID(), randomUUID());

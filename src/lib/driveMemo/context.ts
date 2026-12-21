@@ -1,19 +1,56 @@
 import "server-only";
 
+import { randomUUID } from "node:crypto";
 import { Redis } from "@upstash/redis";
 import { requireSignedInUser, type SignedInUserContext } from "@/lib/auth/apiGuard";
 import { isGoogleConfigured } from "@/lib/auth/google";
-import { decryptIntegrationCredentials } from "@/lib/auth/integrationCrypto";
+import { decryptIntegrationCredentials, encryptIntegrationCredentials } from "@/lib/auth/integrationCrypto";
 import { MemoError, signature } from "./common";
 
 export type MemoContext = {
+  account: string;
   owner: string;
   subject: string;
   session: string;
   store: Redis;
 };
 
-export type MemoGrant = { token: string; session: string; expires: number };
+type MemoGrant = { token: string; session: string; expires: number; generation?: string };
+type AuthState = { generation: string; epoch: string };
+
+const bindIdentity = `
+local account = redis.call("GET",KEYS[1])
+local subject = redis.call("GET",KEYS[2])
+if (account and account ~= ARGV[1]) or (subject and subject ~= ARGV[1]) then return -1 end
+if not account then redis.call("SET",KEYS[1],ARGV[1]) end
+if not subject then redis.call("SET",KEYS[2],ARGV[1]) end`;
+
+const verify = `
+if redis.call("GET",KEYS[3]) ~= ARGV[2] then return 0 end
+if (redis.call("GET",KEYS[4]) or "") ~= ARGV[3] then return 0 end
+${bindIdentity}
+return 1`;
+
+const connect = `
+if (redis.call("GET",KEYS[4]) or "") ~= ARGV[3] then return 0 end
+if (redis.call("GET",KEYS[5]) or "") ~= ARGV[4] then return 0 end
+${bindIdentity}
+if ARGV[5] ~= ARGV[3] then redis.call("SET",KEYS[4],ARGV[5]) end
+redis.call("SET",KEYS[5],ARGV[6],"EX",900)
+redis.call("SET",KEYS[3],ARGV[2],"EX",ARGV[7])
+return 1`;
+
+const disconnect = `
+if (redis.call("GET",KEYS[1]) or "") ~= ARGV[1] then return 0 end
+if redis.call("GET",KEYS[2]) ~= ARGV[2] then return 0 end
+redis.call("SET",KEYS[1],ARGV[3])
+redis.call("DEL",KEYS[2])
+return 1`;
+
+const logout = `
+redis.call("SET",KEYS[1],ARGV[1],"EX",900)
+redis.call("DEL",KEYS[2])
+return 1`;
 
 export function pilotEnabled() {
   return Boolean(process.env.DRIVE_MEMO_PILOT_USER_IDS?.trim());
@@ -57,6 +94,7 @@ export async function memoContext(user?: SignedInUserContext): Promise<MemoConte
   }
   const owner = signature("owner", id, subject);
   return {
+    account: signature("account", id),
     owner,
     subject,
     session: signature("session", owner, sid),
@@ -72,6 +110,46 @@ export function grantKey(ctx: MemoContext) {
   return memoKey(ctx, `grant:${ctx.session}`);
 }
 
+export function generationKey(ctx: MemoContext) {
+  return memoKey(ctx, "generation");
+}
+
+function epochKey(ctx: MemoContext) {
+  return memoKey(ctx, `epoch:${ctx.session}`);
+}
+
+function identityKeys(ctx: MemoContext) {
+  const prefix = "ct:drive-memo:v1:{identity}:";
+  return [
+    prefix + "account:" + ctx.account, prefix + "subject:" + signature("subject", ctx.subject),
+    grantKey(ctx), generationKey(ctx),
+  ];
+}
+
+export async function authState(ctx: MemoContext): Promise<AuthState> {
+  const [generation, epoch] = await Promise.all([
+    ctx.store.get<string>(generationKey(ctx)), ctx.store.getex<string>(epochKey(ctx), { ex: 900 }),
+  ]);
+  return { generation: generation ?? "", epoch: epoch ?? "" };
+}
+
+export async function isMemoPaused(ctx: MemoContext) {
+  return (await ctx.store.get<string>(generationKey(ctx)))?.startsWith("paused:") ?? false;
+}
+
+export async function storeGrant(ctx: MemoContext, state: AuthState, token: string, ttl: number) {
+  const generation = state.generation.startsWith("paused:") ? randomUUID() : state.generation;
+  const grant: MemoGrant = { token, generation, session: ctx.session, expires: Date.now() + ttl * 1000 };
+  const result = await ctx.store.eval(connect, [...identityKeys(ctx), epochKey(ctx)],
+    [ctx.owner, encryptIntegrationCredentials(grant), state.generation, state.epoch, generation, randomUUID(), ttl]);
+  if (result === -1) {
+    throw new MemoError("account");
+  }
+  if (result !== 1) {
+    throw new MemoError("expired");
+  }
+}
+
 export async function getGrant(ctx: MemoContext) {
   const raw = await ctx.store.get<string>(grantKey(ctx));
   if (!raw) {
@@ -81,10 +159,33 @@ export async function getGrant(ctx: MemoContext) {
   if (!grant?.token || grant.session !== ctx.session || !Number.isFinite(grant.expires)) {
     throw new MemoError("expired");
   }
-  if (grant.expires <= Date.now()) {
+  const generation = grant.generation ?? "";
+  if (grant.expires <= Date.now() || generation.startsWith("paused:")) {
     return null;
   }
-  return { ...grant, raw };
+  const result = await ctx.store.eval(verify, identityKeys(ctx), [ctx.owner, raw, generation]);
+  if (result === -1) {
+    throw new MemoError("account");
+  }
+  if (result !== 1) {
+    return null;
+  }
+  return { ...grant, raw, generation, connection: signature("connection", ctx.owner, ctx.session, raw) };
+}
+
+export async function disconnectMemo(ctx: MemoContext, owner: string, connection: string) {
+  if (ctx.owner !== owner) {
+    throw new MemoError("account");
+  }
+  const grant = await getGrant(ctx);
+  if (!grant || grant.connection !== connection) {
+    throw new MemoError("expired");
+  }
+  const result = await ctx.store.eval(disconnect, [generationKey(ctx), grantKey(ctx)],
+    [grant.generation, grant.raw, "paused:" + randomUUID()]);
+  if (result !== 1) {
+    throw new MemoError("expired");
+  }
 }
 
 export async function endMemoSession() {
@@ -93,7 +194,7 @@ export async function endMemoSession() {
   }
   try {
     const ctx = await memoContext();
-    await ctx.store.del(grantKey(ctx));
+    await ctx.store.eval(logout, [epochKey(ctx), grantKey(ctx)], [randomUUID()]);
   } catch (error) {
     if (!(error instanceof MemoError && ["disabled", "account", "auth"].includes(error.code))) {
       console.warn("[drive-memo] session cleanup unavailable");

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireSignedInUser } from "@/lib/auth/apiGuard";
 import { MemoError } from "@/lib/driveMemo/common";
-import { memoContext } from "@/lib/driveMemo/context";
+import { isMemoPaused, memoContext } from "@/lib/driveMemo/context";
 import { checkOrigin } from "@/lib/driveMemo/oauth";
 import { readMemo, saveMemo } from "@/lib/driveMemo/memo";
 
@@ -15,7 +15,10 @@ function failure(error: unknown) {
 export async function GET() {
   try {
     const ctx = await memoContext(await requireSignedInUser());
-    return NextResponse.json(await readMemo(ctx), { headers });
+    const result = await readMemo(ctx);
+    return NextResponse.json(result.connected ? result : {
+      ...result, owner: ctx.owner, paused: await isMemoPaused(ctx),
+    }, { headers });
   } catch (error) {
     return failure(error);
   }
