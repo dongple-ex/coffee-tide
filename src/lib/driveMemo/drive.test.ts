@@ -26,7 +26,7 @@ function mockDrive() {
   const contents = new Map<string, BodyInit>();
   const calls: { url: URL; init: RequestInit }[] = [];
   const mode = { dropUpload: false, dropMove: false, extraPermission: "", inherited: "", shareOnMove: false, omitVersion: false,
-    rootHidden: false, rootOwner: permission.id, rootId: root, sameOwner: false };
+    rootHidden: false, rootOwner: permission.id, rootId: root, sameOwner: false, advanced: false };
   const moves = () => calls.filter(({ init }) => init.method === "PATCH");
   const reads = () => calls.filter(({ url }) => url.searchParams.has("alt"));
 
@@ -87,10 +87,10 @@ function mockDrive() {
     }
     if (init.method === "PATCH") {
       item.parents = [query.get("addParents")];
-      item.version = "2";
+      item.version = mode.advanced ? "3" : "2";
       if (mode.shareOnMove) { items.get(folder)!.shared = true; }
       if (mode.dropMove) { throw new TypeError("connection closed"); }
-      return Response.json(mode.omitVersion ? {} : { version: item.version });
+      return Response.json(mode.omitVersion ? {} : { version: "2" });
     }
     if (query.get("alt") === "media") { return new Response(contents.get(id)); }
     return Response.json(item);
@@ -108,6 +108,22 @@ async function saved() {
 }
 
 describe("MemoDrive", () => {
+  it("이동 응답보다 최신 버전은 재검증하고 중단된 첫 파일 한 개만 복구한다", async () => {
+    const { drive, mode, items, contents } = mockDrive();
+    await drive.ensureFolder(folder);
+    mode.advanced = true;
+    expect(await drive.write(folder, file, text)).toBe("3");
+    expect(await drive.pendingLocation()).toEqual({ folder, id: file, version: "3" });
+    await expect(drive.pendingFolder()).rejects.toMatchObject({ code: "conflict" });
+    items.set("other", { id: "other", parents: [folder] });
+    await expect(drive.pendingLocation()).rejects.toMatchObject({ code: "conflict" });
+    items.delete("other");
+    contents.set(file, "변경됨");
+    await expect(drive.read(folder, file, "3")).rejects.toMatchObject({ code: "conflict" });
+    items.get(file)!.appProperties = {};
+    await expect(drive.pendingLocation()).rejects.toMatchObject({ code: "permission" });
+  });
+
   it("첫 저장이 중단되면 같은 계정 서명이 붙은 빈 폴더만 복구한다", async () => {
     const { drive, calls, items, mode } = mockDrive();
     expect(await drive.pendingFolder()).toBeNull();

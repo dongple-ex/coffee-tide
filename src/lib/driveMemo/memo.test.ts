@@ -55,6 +55,7 @@ function fixture() {
     Array.from({ length: count }, () => randomUUID()));
   const ensureFolder = vi.spyOn(MemoDrive.prototype, "ensureFolder").mockResolvedValue(undefined);
   vi.spyOn(MemoDrive.prototype, "pendingFolder").mockResolvedValue(null);
+  vi.spyOn(MemoDrive.prototype, "pendingLocation").mockResolvedValue(null);
   const read = vi.spyOn(MemoDrive.prototype, "read").mockImplementation(async (folder, id, version) => {
     const file = files.get(id);
     if (!file || file.folder !== folder || file.version !== version) { throw new MemoError("conflict"); }
@@ -79,6 +80,24 @@ async function draft(ctx: MemoContext, text: string) {
 }
 
 describe("개인 Drive 메모 저장", () => {
+  it("첫 파일 업로드 후 위치 기록이 빠진 경우 기존 파일을 읽고 같은 폴더에서 수정한다", async () => {
+    const { ctx, files, ensureFolder, write, data } = fixture();
+    const folder = randomUUID();
+    const id = randomUUID();
+    files.set(id, { folder, version: "3", text: "첫 파일" });
+    vi.mocked(MemoDrive.prototype.pendingLocation).mockResolvedValue({ folder, id, version: "3" });
+    const reopened = await readMemo(ctx);
+    expect(reopened).toMatchObject({ text: "첫 파일", version: expect.any(String) });
+    expect(data.has(memoKey(ctx, "head"))).toBe(false);
+    expect(write).not.toHaveBeenCalled();
+    const edit = await draft(ctx, "수정본");
+    expect(await saveMemo(ctx, edit)).toMatchObject({ text: "수정본" });
+    expect(ensureFolder).not.toHaveBeenCalled();
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(files.get(id)?.text).toBe("첫 파일");
+    expect(await readMemo(ctx)).toMatchObject({ text: "수정본" });
+  });
+
   it("같은 계정으로 실패 후 다시 열면 기존의 검증된 빈 폴더에서 첫 저장만 완료한다", async () => {
     const { ctx, allocate, ensureFolder, write } = fixture();
     const folder = randomUUID();

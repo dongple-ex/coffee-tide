@@ -20,9 +20,16 @@ const unlock = `
 if redis.call("GET",KEYS[1]) == ARGV[1] then return redis.call("DEL",KEYS[1]) end
 return 0`;
 
-async function current(ctx: MemoContext) {
+async function current(ctx: MemoContext, drive?: MemoDrive) {
   const raw = await ctx.store.get<string>(memoKey(ctx, "head"));
   if (raw === null) {
+    const pending = await drive?.pendingLocation();
+    if (pending?.id && pending.version) {
+      const { folder, id, version } = pending;
+      const marker = signature("pending", ctx.owner, folder, id, version);
+      const head: Head = { owner: ctx.owner, folder, id, version, operation: marker };
+      return { raw: "", head, version: marker };
+    }
     return { raw: "", head: null, version: null };
   }
   const head = open<Head>(raw);
@@ -41,9 +48,6 @@ function binding(ctx: MemoContext, grant: Grant) {
 
 async function readConfirmed(ctx: MemoContext, grant: Grant, drive: MemoDrive, state: State) {
   const { head, version } = state;
-  if (!head) {
-    await drive.pendingFolder();
-  }
   const text = head ? (await drive.read(head.folder, head.id, head.version)).text : "";
   if (grant.expires <= Date.now() || await ctx.store.get(grantKey(ctx)) !== grant.raw) {
     throw new MemoError("expired");
@@ -60,7 +64,8 @@ export async function readMemo(ctx: MemoContext) {
   if (!grant) {
     return { connected: false };
   }
-  return readConfirmed(ctx, grant, new MemoDrive(grant.token, ctx.owner), await current(ctx));
+  const drive = new MemoDrive(grant.token, ctx.owner);
+  return readConfirmed(ctx, grant, drive, await current(ctx, drive));
 }
 
 async function reserve(ctx: MemoContext, drive: MemoDrive, state: State, operation: string, text: string) {
@@ -103,7 +108,7 @@ export async function saveMemo(ctx: MemoContext, input: unknown) {
     throw new MemoError("retry");
   }
   try {
-    const state = await current(ctx);
+    const state = await current(ctx, ticket.version ? drive : undefined);
     if (state.head?.operation === ticket.operation) {
       const saved = await readConfirmed(ctx, grant, drive, state);
       if (saved.text !== text) {

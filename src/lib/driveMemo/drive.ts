@@ -190,7 +190,7 @@ export class MemoDrive {
     }
   }
 
-  async pendingFolder(): Promise<string | null> {
+  async pendingLocation(requireEmpty = false) {
     const query = new URLSearchParams({
       q: `trashed = false and mimeType = '${FOLDER}' and name = '${FOLDER_NAME}'`,
       fields: "nextPageToken,incompleteSearch,files(id)",
@@ -210,12 +210,22 @@ export class MemoDrive {
     checkId(id);
     await this.folder(id);
     query.set("q", `'${id}' in parents`);
-    query.set("pageSize", "1");
     const contents = await this.json<List>(`files?${query}`);
-    if (!Array.isArray(contents.files) || contents.incompleteSearch || contents.nextPageToken || contents.files.length) {
+    if (!Array.isArray(contents.files) || contents.incompleteSearch || contents.nextPageToken ||
+        contents.files.length > 1 || (requireEmpty && contents.files.length)) {
       throw new MemoError("conflict");
     }
-    return id;
+    if (!contents.files.length) {
+      return { folder: id };
+    }
+    const file = contents.files[0].id;
+    checkId(file);
+    const item = await this.memo(id, file);
+    return { folder: id, id: file, version: item.version };
+  }
+
+  async pendingFolder(): Promise<string | null> {
+    return (await this.pendingLocation(true))?.folder ?? null;
   }
 
   async ensureFolder(id: string): Promise<void> {
@@ -316,9 +326,15 @@ export class MemoDrive {
       `files/${id}?addParents=${folder}&removeParents=${root}&fields=version`,
       { method: "PATCH", headers: { "Content-Type": "application/json" }, body: "{}" },
     );
-    if (!moved.version) { throw new MemoError("retry"); }
-    const verified = await this.read(folder, id, moved.version);
-    if (verified.text !== text) { throw new MemoError("conflict"); }
+    if (typeof moved.version !== "string" || !/^\d+$/.test(moved.version)) { throw new MemoError("retry"); }
+    const verified = await this.read(folder, id);
+    if (verified.text !== text || BigInt(verified.version) < BigInt(moved.version)) {
+      throw new MemoError("conflict");
+    }
+    if (verified.version !== moved.version) {
+      const stable = await this.read(folder, id, verified.version);
+      if (stable.text !== text) { throw new MemoError("conflict"); }
+    }
     return verified.version;
   }
 }
