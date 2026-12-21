@@ -16,6 +16,11 @@ header > .headerLayout {
   min-height: 2.25rem;
 }
 
+.memo {
+  min-height: 2.25rem;
+  text-decoration: none;
+}
+
 .actionGroup .iconButton {
   position: relative;
   justify-content: center;
@@ -62,6 +67,10 @@ header > .headerLayout {
     grid-template-columns: repeat(4, max-content);
     gap: 4px;
     width: auto;
+  }
+
+  .headerLayout .actionGroup:has(.memo) {
+    grid-template-columns: repeat(5, max-content);
   }
 
   .installAction {

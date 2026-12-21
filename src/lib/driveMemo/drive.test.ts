@@ -1,0 +1,246 @@
+import { randomUUID } from "node:crypto";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { digest } from "./common";
+import { MemoDrive } from "./drive";
+
+const token = randomUUID();
+const owner = randomUUID();
+const root = "my-root";
+const folder = "folder-id";
+const file = "file-id";
+const text = "\uFEFF개인 메모\r\n☕\n";
+const permission = { id: "me", role: "owner", type: "user", permissionDetails: [{ inherited: false }] };
+
+beforeEach(() => {
+  vi.stubEnv("INTEGRATION_ENCRYPTION_SECRET", randomUUID());
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+});
+
+function mockDrive() {
+  const drive = new MemoDrive(token, owner);
+  const items = new Map<string, Record<string, unknown>>();
+  const contents = new Map<string, BodyInit>();
+  const calls: { url: URL; init: RequestInit }[] = [];
+  const mode = { dropUpload: false, dropMove: false, extraPermission: "", inherited: "", shareOnMove: false, omitVersion: false };
+  const moves = () => calls.filter(({ init }) => init.method === "PATCH");
+  const reads = () => calls.filter(({ url }) => url.searchParams.has("alt"));
+
+  vi.stubGlobal("fetch", vi.fn(async (address: string, init: RequestInit) => {
+    const url = new URL(address);
+    calls.push({ url, init });
+    const query = url.searchParams;
+    const path = url.pathname.replace(/^\/(upload\/)?drive\/v3\//, "");
+    if (path === "about") { return Response.json({ user: { permissionId: permission.id } }); }
+    if (path === "files/root") { return Response.json({ id: root }); }
+    if (path === "files/generateIds") { return Response.json({ ids: [folder, file] }); }
+    if (path === "files" && init.method === "POST") {
+      const body = String(init.body);
+      const multipart = query.get("uploadType") === "multipart";
+      const metadata = JSON.parse(multipart ? body.split("\r\n")[3] : body);
+      if (items.has(metadata.id)) { return new Response(null, { status: 409 }); }
+      const item = {
+        ...metadata, ownedByMe: true, version: "1", shared: false, trashed: false,
+        owners: [{ permissionId: permission.id }],
+      };
+      items.set(item.id, item);
+      if (multipart) {
+        const content = body.split("\r\n").slice(7, -2).join("\r\n");
+        contents.set(item.id, content);
+        item.size = String(Buffer.byteLength(content));
+        item.sha256Checksum = digest(content);
+        if (mode.dropUpload) { throw new TypeError("connection closed"); }
+      }
+      return Response.json(item);
+    }
+    const [, id, sub] = path.split("/");
+    const item = items.get(id);
+    if (!item) { return new Response(null, { status: 404 }); }
+    if (sub === "permissions") {
+      if (query.get("pageToken") === "page+2") {
+        return Response.json({ permissions: [{ type: "anyone", role: "reader" }] });
+      }
+      if (mode.inherited === id) {
+        return Response.json({ permissions: [{ ...permission, permissionDetails: [{ inherited: true }] }] });
+      }
+      return Response.json({ permissions: [permission], nextPageToken: mode.extraPermission === id ? "page+2" : undefined });
+    }
+    if (init.method === "PATCH") {
+      item.parents = [query.get("addParents")];
+      item.version = "2";
+      if (mode.shareOnMove) { items.get(folder)!.shared = true; }
+      if (mode.dropMove) { throw new TypeError("connection closed"); }
+      return Response.json(mode.omitVersion ? {} : { version: item.version });
+    }
+    if (query.get("alt") === "media") { return new Response(contents.get(id)); }
+    return Response.json(item);
+  }));
+
+  return { drive, items, contents, calls, mode, moves, reads };
+}
+
+async function saved() {
+  const mock = mockDrive();
+  await mock.drive.ensureFolder(folder);
+  await mock.drive.write(folder, file, text);
+  mock.calls.length = 0;
+  return mock;
+}
+
+describe("MemoDrive", () => {
+  it("사전 발급 ID로 비공개 생성하고 메타데이터만 이동한 뒤 새 버전을 별도 파일로 읽는다", async () => {
+    const { drive, calls, moves, contents } = mockDrive();
+    expect(await drive.allocate(2)).toEqual([folder, file]);
+    await drive.ensureFolder(folder);
+    await drive.ensureFolder(folder);
+    const version = await drive.write(folder, file, text);
+    expect(version).toBe("2");
+    const next = "한".repeat(21_333) + "!";
+    await drive.write(folder, "next-id", next);
+    expect(contents.get(file)).toBe(text);
+    expect(calls.filter(({ url }) => url.pathname.endsWith("/about"))).toHaveLength(1);
+    expect(calls.filter(({ url }) => url.pathname.endsWith("/root"))).toHaveLength(1);
+    expect(await new MemoDrive(token, owner).read(folder, "next-id", "2")).toEqual({ text: next, version: "2" });
+    expect(await drive.read(folder, file, version)).toEqual({ text, version });
+
+    for (const { url, init } of calls) {
+      expect(url.origin).toBe("https://www.googleapis.com");
+      expect(init).toMatchObject({
+        redirect: "error", cache: "no-store", signal: expect.any(AbortSignal),
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      expect(url.searchParams.has("q")).toBe(false);
+      expect(["GET", "POST", "PATCH"]).toContain(init.method ?? "GET");
+      if (init.method === "POST") {
+        expect(url.searchParams.get("ignoreDefaultVisibility")).toBe("true");
+        expect(String(init.body)).toContain(`"parents":["${root}"]`);
+      }
+      if (url.pathname.startsWith("/upload/")) {
+        expect(url.pathname).toBe("/upload/drive/v3/files");
+        expect(init.method).toBe("POST");
+        const header = new Headers(init.headers).get("Content-Type")!;
+        expect(header).toMatch(/^multipart\/related; boundary=/);
+        expect(String(init.body).endsWith(`\r\n--${header.split("=")[1]}--\r\n`)).toBe(true);
+      }
+    }
+    expect(moves()).toHaveLength(2);
+    for (const { url, init } of moves()) {
+      expect(url.searchParams.get("removeParents")).toBe(root);
+      expect(url.searchParams.get("addParents")).toBe(folder);
+      expect(init.body).toBe("{}");
+    }
+  });
+
+  it.each(["dropUpload", "dropMove"] as const)("응답이 유실되면 같은 ID로 복구한다 (%s)", async key => {
+    const { drive, mode, moves, items, contents } = mockDrive();
+    await drive.ensureFolder(folder);
+    mode[key] = true;
+    await expect(drive.write(folder, file, text)).rejects.toMatchObject({ code: "retry" });
+    mode[key] = false;
+    expect(await drive.write(folder, file, text)).toBe("2");
+    await expect(drive.write(folder, file, "다른 내용")).rejects.toMatchObject({ code: "conflict" });
+    expect(moves()).toHaveLength(1);
+    expect(contents.get(file)).toBe(text);
+    expect(items.size).toBe(2);
+  });
+
+  it("동일 ID여도 다른 사용자의 폴더와 파일은 재사용하지 않는다", async () => {
+    const { drive, items, moves } = await saved();
+    await expect(new MemoDrive(token, randomUUID()).ensureFolder(folder)).rejects.toMatchObject({ code: "permission" });
+    items.get(file)!.owners = [{ permissionId: "other" }];
+    await expect(drive.write(folder, file, text)).rejects.toMatchObject({ code: "permission" });
+    expect(moves()).toHaveLength(0);
+  });
+
+  it("업로드 응답 유실 후 Drive 본문이 달라지면 폴더로 이동하지 않는다", async () => {
+    const { drive, contents, moves, mode } = mockDrive();
+    await drive.ensureFolder(folder);
+    mode.dropUpload = true;
+    await expect(drive.write(folder, file, text)).rejects.toMatchObject({ code: "retry" });
+    contents.set(file, text.replace("개인", "다름"));
+    await expect(drive.write(folder, file, text)).rejects.toMatchObject({ code: "conflict" });
+    expect(moves()).toHaveLength(0);
+  });
+
+  it("이동 결과에 버전이 누락되면 재시도가 필요하다", async () => {
+    const { drive, mode } = mockDrive();
+    await drive.ensureFolder(folder);
+    mode.omitVersion = true;
+    await expect(drive.write(folder, file, text)).rejects.toMatchObject({ code: "retry" });
+  });
+
+  it("손상된 UTF-8 바이트를 대체 문자로 바꿔 원문과 같다고 판단하지 않는다", async () => {
+    const { drive, contents } = mockDrive();
+    await drive.ensureFolder(folder);
+    const version = await drive.write(folder, file, "\ufffd");
+    contents.set(file, new Uint8Array([0xf0, 0x90, 0x80]));
+    await expect(drive.read(folder, file, version)).rejects.toMatchObject({ code: "conflict" });
+  });
+
+  it.each([
+    [folder, { shared: true }], [folder, { parents: ["elsewhere"] }], [folder, { appProperties: {} }],
+    [file, { parents: [root] }], [file, { driveId: "shared" }], [file, { trashed: true }],
+    [file, { shortcutDetails: { targetId: "other" } }], [file, { mimeType: "application/vnd.google-apps.shortcut" }],
+    [file, { owners: [{ permissionId: "other" }] }], [file, { ownedByMe: false }], [file, { appProperties: {} }],
+  ] as const)("비공개 소유권이나 앱 서명이 다르면 본문 전에 중단한다 (%s %j)", async (id, change) => {
+    const { drive, items, reads } = await saved();
+    Object.assign(items.get(id)!, change);
+    await expect(drive.read(folder, file)).rejects.toMatchObject({ code: "permission" });
+    expect(reads()).toHaveLength(0);
+  });
+
+  it.each([folder, file])("권한의 다음 페이지와 상속 여부를 검사한다 (%s)", async id => {
+    const { drive, mode, reads, calls } = await saved();
+    mode.extraPermission = id;
+    await expect(drive.read(folder, file)).rejects.toMatchObject({ code: "permission" });
+    expect(calls.some(({ url }) => url.searchParams.get("pageToken") === "page+2")).toBe(true);
+    mode.extraPermission = "";
+    mode.inherited = id;
+    await expect(drive.read(folder, file)).rejects.toMatchObject({ code: "permission" });
+    expect(reads()).toHaveLength(0);
+  });
+
+  it("폴더가 공유되면 이동 전후 모두 저장 성공을 반환하지 않는다", async () => {
+    const { drive, items, mode, moves } = await saved();
+    items.get(folder)!.shared = true;
+    await expect(drive.write(folder, "next-id", text)).rejects.toMatchObject({ code: "permission" });
+    expect(moves()).toHaveLength(0);
+    items.get(folder)!.shared = false;
+    mode.shareOnMove = true;
+    await expect(drive.write(folder, "next-id", text)).rejects.toMatchObject({ code: "permission" });
+    expect(moves()).toHaveLength(1);
+  });
+
+  it("직접 수정한 버전과 본문, 잘못된 크기를 거부한다", async () => {
+    const { drive, items, contents, reads } = await saved();
+    const memo = items.get(file)!;
+    await expect(drive.read(folder, file, "1")).rejects.toMatchObject({ code: "conflict" });
+    memo.size = "64001";
+    await expect(drive.read(folder, file)).rejects.toMatchObject({ code: "conflict" });
+    expect(reads()).toHaveLength(0);
+    memo.size = String(Buffer.byteLength(text));
+    for (const altered of [text.replace("개인", "수정"), text + "!", ""]) {
+      contents.set(file, altered);
+      await expect(drive.read(folder, file)).rejects.toMatchObject({ code: "conflict" });
+    }
+  });
+
+  it("잘못된 ID와 64,000바이트가 넘는 본문을 전송하지 않는다", async () => {
+    const { drive, calls } = mockDrive();
+    await expect(drive.read(folder, "../root")).rejects.toMatchObject({ code: "invalid" });
+    await expect(drive.write(folder, file, "한".repeat(21_334))).rejects.toMatchObject({ code: "invalid" });
+    expect(calls).toHaveLength(0);
+  });
+
+  it.each([
+    [401, "", "expired", 401], [403, "", "permission", 403], [404, "", "permission", 404],
+    [403, "storageQuotaExceeded", "quota", 507], [403, "userRateLimitExceeded", "retry", 429],
+    [429, "", "retry", 429], [503, "", "retry", 503],
+  ] as const)("Drive 상태 %i %s를 구분하고 응답 원문을 노출하지 않는다", async (status, reason, code, expected) => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ error: { message: text, errors: [{ reason }] } }, { status })));
+    await expect(new MemoDrive(token, owner).allocate(1)).rejects.toMatchObject({ code, status: expected, message: code });
+  });
+});

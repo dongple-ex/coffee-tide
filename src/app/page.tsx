@@ -3768,6 +3768,7 @@ export default function Home() {
       data-compact-tab={activeCompactTab}
     >
       <HeaderControls
+        key={userScope ?? "guest"}
         theme={theme}
         onLogoutHandoff={() => void handleLogoutHandoff()}
         showConn={showConn}
@@ -4743,6 +4744,11 @@ export default function Home() {
               showToast("로그아웃을 확인하지 못했습니다. 다시 시도해 주세요.");
               void fetchMails(true);
               return;
+            }
+            if (typeof BroadcastChannel !== "undefined") {
+              const channel = new BroadcastChannel("ct-drive-memo");
+              channel.postMessage("logout");
+              channel.close();
             }
             clearYouTubeContinuitySession();
             mailChangeRef.current++;

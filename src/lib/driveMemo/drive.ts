@@ -1,0 +1,273 @@
+import "server-only";
+
+import { randomUUID } from "node:crypto";
+import { digest, MemoError, signature } from "./common";
+
+const API = "https://www.googleapis.com";
+const FOLDER = "application/vnd.google-apps.folder";
+const MAX_BYTES = 64_000;
+const FIELDS = "id,mimeType,parents,driveId,ownedByMe,owners(permissionId),shared,trashed,shortcutDetails(targetId),appProperties,version,size,sha256Checksum";
+
+type Item = {
+  id: string;
+  mimeType: string;
+  parents: string[];
+  driveId?: string;
+  ownedByMe: boolean;
+  owners: { permissionId: string }[];
+  shared: boolean;
+  trashed: boolean;
+  shortcutDetails?: unknown;
+  appProperties: Record<string, string>;
+  version: string;
+  size: string;
+  sha256Checksum?: string;
+};
+
+type Permission = {
+  type: string;
+  role: string;
+  id: string;
+  permissionDetails?: { inherited: boolean }[];
+};
+
+function checkId(id: string) {
+  if (typeof id !== "string" || !/^[\w-]+$/.test(id) || id === "root" || id === "generateIds") {
+    throw new MemoError("invalid");
+  }
+}
+
+async function driveError(response: Response): Promise<MemoError> {
+  const { status } = response;
+  if (status === 401) { return new MemoError("expired"); }
+  if (status === 404) { return new MemoError("permission", 404); }
+  if (status === 409 || status === 412) { return new MemoError("conflict", status); }
+  if (status === 429) { return new MemoError("retry", 429); }
+  if (status === 403) {
+    const error = await response.json().catch(() => null);
+    const reason = error?.error?.errors?.[0]?.reason;
+    if (["storageQuotaExceeded", "activeItemCreationLimitExceeded", "numChildrenInNonRootLimitExceeded"].includes(reason)) {
+      return new MemoError("quota");
+    }
+    if (["rateLimitExceeded", "userRateLimitExceeded", "dailyLimitExceeded"].includes(reason)) {
+      return new MemoError("retry", 429);
+    }
+    return new MemoError("permission");
+  }
+  return new MemoError(status >= 500 || status === 408 ? "retry" : "unavailable");
+}
+
+export class MemoDrive {
+  private identity?: { permissionId: string; root: string };
+
+  constructor(private readonly token: string, private readonly owner: string) {}
+
+  private async request(path: string, init?: RequestInit): Promise<Response> {
+    const response = await fetch(`${API}${path.startsWith("upload/") ? "/" : "/drive/v3/"}${path}`, {
+      ...init,
+      headers: { ...init?.headers, Authorization: `Bearer ${this.token}` },
+      redirect: "error",
+      cache: "no-store",
+      signal: AbortSignal.timeout(10_000),
+    }).catch(() => { throw new MemoError("retry"); });
+    if (!response.ok) {
+      throw await driveError(response);
+    }
+    return response;
+  }
+
+  private async json<T>(path: string, init?: RequestInit): Promise<T> {
+    const response = await this.request(path, init);
+    const data = await response.json().catch(() => { throw new MemoError("retry"); });
+    if (!data || typeof data !== "object") { throw new MemoError("unavailable"); }
+    return data;
+  }
+
+  private async account() {
+    if (!this.identity) {
+      const [about, folder] = await Promise.all([
+        this.json<{ user: { permissionId: string } }>("about?fields=user(permissionId)"),
+        this.json<{ id: string }>("files/root?fields=id"),
+      ]);
+      if (!about.user?.permissionId || !folder.id) { throw new MemoError("account"); }
+      checkId(folder.id);
+      this.identity = { permissionId: about.user.permissionId, root: folder.id };
+    }
+    return this.identity;
+  }
+
+  async allocate(count: number): Promise<string[]> {
+    if (!Number.isInteger(count) || count < 1 || count > 1000) { throw new MemoError("invalid"); }
+    const { ids } = await this.json<{ ids: string[] }>(`files/generateIds?count=${count}&fields=ids`);
+    if (!Array.isArray(ids) || ids.length !== count || new Set(ids).size !== count) {
+      throw new MemoError("unavailable");
+    }
+    ids.forEach(checkId);
+    return ids;
+  }
+
+  private async permissions(id: string, owner: string) {
+    let found = false;
+    let page = "";
+    const seen = new Set<string>();
+    do {
+      if (seen.has(page)) { throw new MemoError("permission"); }
+      seen.add(page);
+      const path = `files/${id}/permissions?includePermissionsForView=published&fields=nextPageToken,permissions(id,type,role,permissionDetails(inherited))`;
+      const data = await this.json<{ permissions: Permission[]; nextPageToken?: string }>(
+        page ? `${path}&pageToken=${encodeURIComponent(page)}` : path,
+      );
+      if (!Array.isArray(data.permissions)) { throw new MemoError("permission"); }
+      for (const entry of data.permissions) {
+        if (found || entry?.type !== "user" || entry.role !== "owner" || entry.id !== owner ||
+            entry.permissionDetails?.some(detail => detail.inherited !== false)) {
+          throw new MemoError("permission");
+        }
+        found = true;
+      }
+      page = data.nextPageToken ?? "";
+    } while (page);
+    if (!found) { throw new MemoError("permission"); }
+  }
+
+  private async create(id: string, body: string, boundary?: string) {
+    const path = boundary ? "upload/drive/v3/files?uploadType=multipart&" : "files?";
+    try {
+      const item = await this.json<Item>(`${path}ignoreDefaultVisibility=true&fields=${FIELDS}`, {
+        method: "POST",
+        headers: { "Content-Type": boundary ? `multipart/related; boundary=${boundary}` : "application/json" },
+        body,
+      });
+      return { item, duplicate: false };
+    } catch (error) {
+      if (!(error instanceof MemoError) || error.status !== 409) { throw error; }
+      const item = await this.json<Item>(`files/${id}?fields=${FIELDS}`);
+      return { item, duplicate: true };
+    }
+  }
+
+  private async inspect(id: string, mime: string, parents: string[], created?: Item) {
+    const { permissionId } = await this.account();
+    const item = created ?? await this.json<Item>(`files/${id}?fields=${FIELDS}`);
+    if (item.id !== id || item.mimeType !== mime || item.trashed !== false || item.shared !== false ||
+        item.driveId || item.shortcutDetails || item.ownedByMe !== true || item.owners?.length !== 1 ||
+        item.owners[0]?.permissionId !== permissionId || item.parents?.length !== 1 ||
+        !parents.includes(item.parents[0]) || !item.appProperties) {
+      throw new MemoError("permission");
+    }
+    await this.permissions(id, permissionId);
+    return item;
+  }
+
+  private async folder(id: string, created?: Item) {
+    const { root } = await this.account();
+    const { appProperties } = await this.inspect(id, FOLDER, [root], created);
+    if (appProperties.ctFolder !== signature("folder", this.owner, id)) {
+      throw new MemoError("permission");
+    }
+  }
+
+  async ensureFolder(id: string): Promise<void> {
+    checkId(id);
+    const { root } = await this.account();
+    const { item } = await this.create(id, JSON.stringify({
+      id, name: "CoffeeTide · 개인 메모", mimeType: FOLDER, parents: [root],
+      appProperties: { ctFolder: signature("folder", this.owner, id) },
+    }));
+    await this.folder(id, item);
+  }
+
+  private async memo(folder: string, id: string, created?: Item) {
+    const { root } = await this.account();
+    const item = await this.inspect(id, "text/plain", created ? [root, folder] : [folder], created);
+    const { ctDigest, ctMemo } = item.appProperties;
+    if (!/^[a-f0-9]{64}$/.test(ctDigest) || ctMemo !== signature("memo", this.owner, folder, id, ctDigest)) {
+      throw new MemoError("permission");
+    }
+    if (typeof item.version !== "string" || !/^\d+$/.test(item.version) ||
+        typeof item.size !== "string" || !/^\d+$/.test(item.size) || Number(item.size) > MAX_BYTES ||
+        (item.sha256Checksum && item.sha256Checksum !== ctDigest)) {
+      throw new MemoError("conflict");
+    }
+    return item;
+  }
+
+  private async download(item: Item) {
+    const response = await this.request(`files/${item.id}?alt=media`);
+    const reader = response.body?.getReader();
+    if (!reader) { throw new MemoError("retry"); }
+    const bytes = new Uint8Array(Number(item.size));
+    let offset = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) { break; }
+        if (offset + value.length > bytes.length) {
+          await reader.cancel();
+          throw new MemoError("conflict");
+        }
+        bytes.set(value, offset);
+        offset += value.length;
+      }
+    } catch (error) {
+      if (error instanceof MemoError) { throw error; }
+      throw new MemoError("retry");
+    } finally {
+      reader.releaseLock();
+    }
+    let text: string;
+    try {
+      text = new TextDecoder("utf-8", { ignoreBOM: true, fatal: true }).decode(bytes);
+    } catch {
+      throw new MemoError("conflict");
+    }
+    if (offset !== bytes.length || digest(text) !== item.appProperties.ctDigest) { throw new MemoError("conflict"); }
+    return { text, version: item.version };
+  }
+
+  async read(folder: string, id: string, version?: string): Promise<{ text: string; version: string }> {
+    checkId(folder);
+    checkId(id);
+    await this.folder(folder);
+    const item = await this.memo(folder, id);
+    if (version !== undefined && item.version !== version) { throw new MemoError("conflict"); }
+    return this.download(item);
+  }
+
+  async write(folder: string, id: string, text: string): Promise<string> {
+    checkId(folder);
+    checkId(id);
+    if (folder === id || Buffer.byteLength(text) > MAX_BYTES || !text.isWellFormed()) {
+      throw new MemoError("invalid");
+    }
+    const { root } = await this.account();
+    const ctDigest = digest(text);
+    const metadata = {
+      id, name: `memo-${id}.txt`, mimeType: "text/plain", parents: [root],
+      appProperties: { ctDigest, ctMemo: signature("memo", this.owner, folder, id, ctDigest) },
+    };
+    const boundary = randomUUID();
+    const body = [
+      `--${boundary}`, "Content-Type: application/json; charset=UTF-8", "", JSON.stringify(metadata),
+      `--${boundary}`, "Content-Type: text/plain; charset=UTF-8", "", text, `--${boundary}--`, "",
+    ].join("\r\n");
+    const created = await this.create(id, body, boundary);
+    const item = await this.memo(folder, id, created.item);
+    if (item.appProperties.ctDigest !== ctDigest) { throw new MemoError("conflict"); }
+    if (item.parents[0] === root && (created.duplicate || !item.sha256Checksum)) {
+      await this.download(item);
+    }
+    await this.folder(folder);
+    if (item.parents[0] === folder) {
+      return (await this.download(item)).version;
+    }
+    const moved = await this.json<{ version: string }>(
+      `files/${id}?addParents=${folder}&removeParents=${root}&fields=version`,
+      { method: "PATCH", headers: { "Content-Type": "application/json" }, body: "{}" },
+    );
+    if (!moved.version) { throw new MemoError("retry"); }
+    const verified = await this.read(folder, id, moved.version);
+    if (verified.text !== text) { throw new MemoError("conflict"); }
+    return verified.version;
+  }
+}

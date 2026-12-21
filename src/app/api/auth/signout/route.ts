@@ -3,9 +3,11 @@
 
 import { NextResponse } from "next/server";
 import { clearSession } from "@/lib/auth/cookies";
+import { endMemoSession } from "@/lib/driveMemo/context";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 
 export async function POST() {
+  await endMemoSession();
   const supabase = await createServerSupabaseClient();
   if (supabase) await supabase.auth.signOut({ scope: "local" });
   return clearSession(NextResponse.json({ success: true }));

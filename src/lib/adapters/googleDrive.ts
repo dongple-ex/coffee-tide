@@ -62,7 +62,7 @@ export class GoogleDriveAdapter {
       q: query,
       orderBy: "modifiedTime desc",
       pageSize: String(Math.min(Math.max(1, limit), 50)),
-      fields: "files(id,name,mimeType,modifiedTime,webViewLink,owners(displayName,emailAddress),description,size)",
+      fields: "files(id,name,mimeType,modifiedTime,webViewLink,owners(displayName,emailAddress),description,size,appProperties)",
     });
 
     const response = await this.request(
@@ -77,10 +77,11 @@ export class GoogleDriveAdapter {
         modifiedTime?: string;
         webViewLink?: string;
         description?: string;
+        appProperties?: Record<string, string>;
         owners?: Array<{ displayName?: string; emailAddress?: string }>;
       }>;
     };
-    const files = data.files || [];
+    const files = (data.files || []).filter(file => !file.appProperties?.ctMemo);
 
     return files.map((file): UnifiedData => {
       const owner = file.owners?.[0];

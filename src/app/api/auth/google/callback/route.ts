@@ -6,6 +6,7 @@ import {
   writeSessionForCurrentUser,
 } from "@/lib/auth/integrationStore";
 import { OAUTH_STATE_COOKIE } from "@/lib/auth/session";
+import { finishMemoAuth } from "@/lib/driveMemo/oauth";
 import {
   getAuthSiteOrigin,
   getGoogleIntegrationCallbackUrl,
@@ -15,6 +16,9 @@ export async function GET(request: NextRequest) {
   const { searchParams } = request.nextUrl;
   const code = searchParams.get("code");
   const state = searchParams.get("state");
+  if (state?.startsWith("memo.")) {
+    return finishMemoAuth(request);
+  }
   const savedState = request.cookies.get(OAUTH_STATE_COOKIE)?.value;
   const authOrigin = getAuthSiteOrigin(request.nextUrl.origin);
   const redirectUri = getGoogleIntegrationCallbackUrl(request.nextUrl.origin);

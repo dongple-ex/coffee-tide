@@ -8,6 +8,7 @@ import {
 } from "@/lib/auth/integrationStore";
 import { buildGoogleAuthUrl, isGoogleConfigured, revokeGoogleToken } from "@/lib/auth/google";
 import { OAUTH_STATE_COOKIE } from "@/lib/auth/session";
+import { endMemoSession } from "@/lib/driveMemo/context";
 import {
   getAuthSiteOrigin,
   getGoogleIntegrationCallbackUrl,
@@ -39,6 +40,7 @@ export async function GET(request: NextRequest) {
 }
 
 export async function DELETE() {
+  await endMemoSession();
   const session = await readSessionWithIntegrations();
   if (!session) return unauthorized();
   const revokeToken = session.googleRefreshToken || session.googleToken;

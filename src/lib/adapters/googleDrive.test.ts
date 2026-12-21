@@ -14,6 +14,20 @@ describe("GoogleDriveAdapter", () => {
   });
 
   describe("fetchRecentFiles", () => {
+    it("개인 Drive 메모와 이전 버전을 일반 업무 수집에서 제외한다", async () => {
+      const files = [
+        { id: "latest", name: "renamed.txt", appProperties: { ctMemo: crypto.randomUUID() } },
+        { id: "previous", name: "memo-previous.txt", appProperties: { ctMemo: crypto.randomUUID() } },
+        { id: "report", name: "memo-report.txt", appProperties: { report: "1" } },
+      ];
+      const fetchFiles = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ files }));
+      global.fetch = fetchFiles;
+      const adapter = new GoogleDriveAdapter(crypto.randomUUID());
+      expect((await adapter.fetchRecentFiles()).map(item => item.id)).toEqual(["gdrive_report"]);
+      const params = new URL(String(fetchFiles.mock.calls[0][0])).searchParams;
+      expect(params.get("fields")).toContain("appProperties");
+    });
+
     it("Google Drive API에서 최근 파일을 정상 수집하여 UnifiedData로 변환한다", async () => {
       const mockFiles = {
         files: [

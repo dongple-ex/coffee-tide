@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from "react";
 import Image from "next/image";
+import Link from "next/link";
 import IcedAmericano from "./icedAmericano";
 import { UiIcon } from "./UiIcon";
 import { useHasUnseenUpdate } from "@/lib/appVersion";
@@ -41,8 +42,26 @@ export function HeaderControls({
 }: HeaderControlsProps) {
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [failedTitleSource, setFailedTitleSource] = useState<string | null>(null);
+  const [memoEnabled, setMemoEnabled] = useState(false);
   const hasUpdate = useHasUnseenUpdate();
   const yearEndTitle = theme === "light" || theme === "notebook" || theme === "mega" ? lightYearEndTitle : darkYearEndTitle;
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetch("/api/drive-memo/status", { cache: "no-store", signal: controller.signal })
+      .then(async (response) => response.ok && (await response.json()).enabled === true)
+      .then((enabled) => {
+        if (!controller.signal.aborted) {
+          setMemoEnabled(enabled);
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setMemoEnabled(false);
+        }
+      });
+    return () => controller.abort();
+  }, []);
 
   useEffect(() => {
     const handleBeforeInstallPrompt = (e: Event) => {
@@ -87,6 +106,19 @@ export function HeaderControls({
         </div>
 
         <div className={`${styles.headerActionsRight} ${headerStyles.actionGroup}`}>
+          {memoEnabled && (
+            <Link
+              href="/drive-memo"
+              prefetch={false}
+              target="_blank"
+              rel="noopener noreferrer"
+              className={`${styles.connMenuBtn} ${headerStyles.iconButton} ${headerStyles.memo}`}
+              title="Drive 개인 메모"
+              aria-label="Drive 개인 메모 열기 (새 창)"
+            >
+              <UiIcon name="pencil" />
+            </Link>
+          )}
           {canvasEnabled && onToggleCanvas && (
             <button
               className={`${styles.connMenuBtn} ${headerStyles.iconButton} ${isCanvasOpen ? styles.settingsTabBtnActive : ""}`}

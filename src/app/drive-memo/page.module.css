@@ -1,0 +1,255 @@
+.page {
+  --muted: color-mix(in srgb, var(--text-dim) 75%, var(--text));
+  --alert: color-mix(in srgb, var(--danger) 65%, var(--text));
+  --button: var(--accent);
+  max-width: 808px;
+  margin: 0 auto;
+  padding: clamp(12px, 4vh, 44px) 24px 72px;
+  font-size: 0.94rem;
+  line-height: 1.6;
+  word-break: keep-all;
+}
+
+:global(html[data-theme="light"]) .page,
+:global(html[data-theme="kustom"]) .page {
+  --button: color-mix(in srgb, var(--accent) 82%, black);
+}
+
+.back,
+.page button,
+.page .primary,
+.status,
+.actions,
+.toolbar,
+.footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.back {
+  width: fit-content;
+  min-height: 44px;
+  color: var(--muted);
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+
+.back span {
+  font-size: 1.25rem;
+}
+
+.back:hover {
+  color: var(--text);
+}
+
+.heading {
+  margin: clamp(14px, 4vh, 40px) 0 24px;
+}
+
+.heading h1 {
+  font-size: clamp(1.7rem, 6vw, 2.2rem);
+  line-height: 1.3;
+  letter-spacing: -0.04em;
+  margin-bottom: 6px;
+}
+
+.heading p,
+.hint,
+.footer,
+.welcome p {
+  color: var(--muted);
+}
+
+.paper {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius) + 6px);
+  box-shadow: 0 8px 28px rgb(0 0 0 / 5%);
+  padding: 0 clamp(16px, 4vw, 32px);
+}
+
+.page button,
+.page .primary {
+  justify-content: center;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text);
+  font-size: 0.88rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.page button:hover:enabled {
+  background: var(--accent-dim);
+}
+
+.page .primary {
+  min-width: 108px;
+  padding: 0 20px;
+  background: var(--button);
+  color: var(--accent-contrast);
+  font-weight: 700;
+}
+
+.page .primary:hover:enabled,
+.page a.primary:hover {
+  background: var(--button);
+  box-shadow: 0 0 0 3px var(--accent-dim);
+}
+
+.page button:disabled {
+  cursor: default;
+  color: var(--muted);
+}
+
+.page .primary:disabled {
+  background: color-mix(in srgb, var(--text) 7%, var(--card));
+}
+
+.page :is(button, a, textarea):focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 3px;
+}
+
+.toolbar,
+.footer {
+  justify-content: space-between;
+  padding: 12px 0;
+  font-size: 0.86rem;
+}
+
+.toolbar {
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--border);
+}
+
+.status {
+  font-weight: 600;
+}
+
+.status svg {
+  color: var(--accent);
+}
+
+.actions {
+  justify-content: center;
+  flex-wrap: wrap;
+}
+
+.editor {
+  display: block;
+  width: 100%;
+  height: clamp(224px, 47dvh, 600px);
+  margin: 20px 0;
+  resize: vertical;
+  border: 0;
+  border-radius: 2px;
+  background: linear-gradient(transparent calc(100% - 1px), color-mix(in srgb, var(--border) 60%, transparent) 100%) 0 0 / 100% 2rem;
+  color: var(--text);
+  font-size: 1rem;
+  line-height: 2rem;
+  caret-color: var(--accent);
+}
+
+.editor::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+
+.footer {
+  border-top: 1px solid var(--border);
+  font-variant-numeric: tabular-nums;
+}
+
+.hint {
+  margin-top: 16px;
+  font-size: 0.84rem;
+}
+
+.invalid,
+.notice,
+.welcome p[role="alert"] {
+  color: var(--alert);
+}
+
+.notice {
+  padding: 16px 0;
+  font-size: 0.92rem;
+}
+
+.welcome {
+  min-height: 340px;
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 12px;
+  padding: 40px 0;
+  text-align: center;
+}
+
+.welcome h2 {
+  font-size: 1.3rem;
+  letter-spacing: -0.025em;
+}
+
+.welcome .actions {
+  margin-top: 12px;
+}
+
+.symbol,
+.google {
+  display: grid;
+  place-items: center;
+}
+
+.symbol {
+  width: 64px;
+  height: 64px;
+  margin-bottom: 8px;
+  background: var(--accent-dim);
+  border-radius: 50%;
+  color: var(--accent);
+}
+
+.google {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: white;
+}
+
+@media (max-width: 520px) {
+  .page {
+    padding-inline: 14px;
+  }
+
+  .heading {
+    margin-bottom: 16px;
+  }
+
+  .toolbar {
+    padding: 14px 0 4px;
+    gap: 0;
+  }
+
+  .toolbar .actions {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .toolbar button {
+    padding-inline: 0;
+  }
+
+  .footer .primary {
+    min-width: 80px;
+  }
+
+  .editor {
+    margin: 14px 0;
+  }
+}
