@@ -7,6 +7,7 @@ import { GET as googleSignIn } from "@/app/api/auth/google/signin/route";
 import { POST as connect } from "@/app/api/drive-memo/connect/route";
 import { POST as disconnect } from "@/app/api/drive-memo/disconnect/route";
 import { POST as draftKey } from "@/app/api/drive-memo/draft-key/route";
+import { POST as personalize } from "@/app/api/drive-memo/personalization/route";
 import { GET as status } from "@/app/api/drive-memo/status/route";
 import { GET as read, PUT as save } from "@/app/api/drive-memo/route";
 import { OAUTH_STATE_COOKIE } from "@/lib/auth/cookieNames";
@@ -646,6 +647,24 @@ it("본인 등록값은 단독으로 권한을 주지 않으며 시범 계정과
   expect(await result.json()).toEqual({ error: "disabled" });
   mocks.auth.mockResolvedValue({ ok: false });
   expect((await status(statusRequest("?registration=1"))).status).toBe(401);
+  expect(http).not.toHaveBeenCalled();
+});
+
+it("바리스타 개인화는 같은 출처와 시범 계정의 본인 세션에서만 시작한다", async () => {
+  const { owner } = await memoContext();
+  const begin = (from = origin, marker = "1") => personalize(new NextRequest(origin + "/api/drive-memo/personalization", {
+    method: "POST", headers: { Origin: from, "Content-Type": "application/json", "X-CoffeeTide-Memo": marker },
+    body: JSON.stringify({ action: "begin", owner }),
+  }));
+  expect(await (await begin()).json()).toEqual({ permit: null, revision: "off", external: false });
+  expect((await begin("https://other.invalid")).status).toBe(403);
+  expect((await begin(origin, "")).status).toBe(400);
+  login(randomUUID(), randomUUID());
+  const denied = await begin();
+  expect(denied.status).toBe(403);
+  expect(await denied.json()).toEqual({ error: "disabled" });
+  mocks.auth.mockResolvedValue({ ok: false });
+  expect((await begin()).status).toBe(401);
   expect(http).not.toHaveBeenCalled();
 });
 

@@ -2,6 +2,8 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
+import { attachTurn, turnFor } from "./drive-memo/memory/personalizationClient";
+import type { CopilotMessage } from "@/lib/copilotPairs";
 
 const source = ts.createSourceFile("page.tsx", readFileSync(new URL("./page.tsx", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 let declaration: ts.FunctionDeclaration | undefined;
@@ -20,6 +22,9 @@ const code = ts.transpileModule(declaration.getText(source), { compilerOptions: 
 function fixture(provider?: string, connected = false) {
   const context = {
     Error,
+    driveOwner: undefined as string | undefined,
+    startBaristaTurn: vi.fn(async (owner: string) => ({ owner, revision: "consent-test", permit: "only-for-display" })),
+    attachTurn,
     copilotConfig: { aiProvider: provider, presetId: "barista" },
     copilotInput: "합성 질문", copilotMessages: [], copilotBusy: false,
     taskActionBusyRef: { current: false }, voiceChatActiveRef: { current: false },
@@ -46,6 +51,34 @@ function fixture(provider?: string, connected = false) {
 }
 
 describe("question provider routing", () => {
+  it.each(["default", "claude_cli", "codex_cli"])("keeps display consent out of %s requests, voice and history", async provider => {
+    const { context, ask } = fixture(provider, true);
+    context.driveOwner = "pilot-owner";
+    context.voiceChatActiveRef.current = true;
+    const messages: CopilotMessage[] = [];
+    context.setCopilotMessages.mockImplementation((update: (items: CopilotMessage[]) => CopilotMessage[]) => {
+      const next = update(messages);
+      messages.splice(0, messages.length, ...next);
+    });
+    const answer = await ask();
+    const providerCall = provider === "default" ? context.requestAiJob : context.askTerminalAi;
+    expect(context.startBaristaTurn).toHaveBeenCalledWith(context.driveOwner);
+    expect(context.startBaristaTurn.mock.invocationCallOrder[0]).toBeLessThan(providerCall.mock.invocationCallOrder[0]);
+    expect(turnFor(messages[1])?.permit).toBe("only-for-display");
+    expect(messages[1].text).toBe(answer);
+    expect(context.speakPersonaVoice).toHaveBeenCalledWith(answer, "barista");
+    expect(JSON.stringify([messages, providerCall.mock.calls, context.buildTerminalAiPrompt.mock.calls,
+      context.speakPersonaVoice.mock.calls])).not.toMatch(/only-for-display|consent-test|pilot-owner/);
+  });
+
+  it("does not start a Drive turn for non-pilots or isolated conversations", async () => {
+    const { context, ask } = fixture();
+    await ask();
+    context.driveOwner = "pilot-owner";
+    await ask("합성 대화", { persistToFeed: false });
+    expect(context.startBaristaTurn).not.toHaveBeenCalled();
+  });
+
   it.each([undefined, "default"])("uses the server without a desktop connection for %s", async provider => {
     const { context, ask } = fixture(provider);
     expect(await ask()).toBe("합성 서버 답변");

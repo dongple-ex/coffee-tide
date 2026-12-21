@@ -8,7 +8,10 @@ import { generationKey, getGrant, grantKey, memoKey, type MemoContext } from "./
 const policy = "direct-preference-v1";
 type Consent = { owner: string; enabled: boolean; epoch: string; policy: string; changedAt: number };
 type Grant = NonNullable<Awaited<ReturnType<typeof getGrant>>>;
-export type MemoryAccess = { epoch: string; raw: string; connection: string };
+export type MemoryAccess = {
+  epoch: string; raw: string; connection: string;
+  authorizeRead?: () => Promise<void>;
+};
 
 const change = `
 if (redis.call("GET",KEYS[1]) or "") ~= ARGV[1] then return 0 end

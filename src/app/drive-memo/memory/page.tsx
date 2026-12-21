@@ -8,6 +8,7 @@ import { GoogleIcon } from "../../components/brandIcons";
 import { UiIcon } from "../../components/UiIcon";
 import { errors, type Issue } from "../editor";
 import { inspectMemory, loadMemory, type Action, type MemoryView } from "./memoryClient";
+import PersonalizationControls from "./PersonalizationControls";
 import PreferenceList from "./PreferenceList";
 import styles from "../page.module.css";
 import local from "./memory.module.css";
@@ -28,6 +29,7 @@ export default function DriveMemoryPage() {
   const [busy, setBusy] = useState<string | null>("확인 중");
   const [consent, setConsent] = useState(false);
   const [revoking, setRevoking] = useState(false);
+  const [personalizationRefresh, setPersonalizationRefresh] = useState(0);
   const owner = useRef<string | undefined>(undefined);
   const request = useRef<AbortController | null>(null);
   const channel = useRef<BroadcastChannel | null>(null);
@@ -99,6 +101,8 @@ export default function DriveMemoryPage() {
       updates.onmessage = event => {
         if (event.data === "logout") {
           lock("auth");
+        } else if (event.data === "personalization-changed") {
+          setPersonalizationRefresh(value => value + 1);
         } else if (event.data === "disconnect" || event.data === "memory-changed") {
           resume();
         }
@@ -198,7 +202,7 @@ export default function DriveMemoryPage() {
         {revoking && status?.enabled && (
           <div className={styles.prompt}>
             <strong>모든 기기에서 AI 기억 저장·조회 동의를 철회할까요?</strong>
-            <p>기존 파일은 Drive에 남지만 다시 동의해도 이전 항목은 표시되지 않습니다. 메모와 프로필은 유지됩니다.</p>
+            <p>답변 개인화에도 이 기억을 더 이상 쓰지 않습니다. 기존 파일은 Drive에 남지만 다시 동의해도 이전 항목은 표시되지 않습니다. 메모와 프로필은 유지됩니다.</p>
             <div className={styles.actions}>
               <button type="button" disabled={!!busy} onClick={() => setRevoking(false)}>취소</button>
               <button type="button" className={styles.primary} disabled={!!busy}
@@ -222,7 +226,7 @@ export default function DriveMemoryPage() {
         {status && !status.enabled && !connect && (
           <div className={local.gate}>
             <h2>기억할 항목을 직접 선택하세요</h2>
-            <p>동의 후 항목마다 내용과 유효기간을 승인하면 개인 Drive에 버전별로 저장합니다. 이 화면에서만 조회합니다.</p>
+            <p>항목마다 내용과 유효기간을 승인하면 개인 Drive에 버전별로 저장합니다. 답변 개인화에는 별도 동의가 필요합니다.</p>
             <p>기존 자료를 가져오지 않습니다. 동의를 철회하면 이전 항목은 다시 열리지 않으며 파일은 Drive에 남습니다.</p>
             <label className={local.check}>
               <input type="checkbox" autoComplete="off" checked={consent} disabled={!!busy}
@@ -238,7 +242,13 @@ export default function DriveMemoryPage() {
             onApprove={selection => void perform({ selection, approved: true })} />
         )}
       </section>
-      <p className={styles.hint}>이 선호는 외부 AI에 전송하지 않으며 검색·추천이나 답변에 자동으로 쓰지 않습니다. 기존 개인화 설정은 유지됩니다.</p>
+      {status && !busy && !revoking && (
+        <PersonalizationControls key={`${status.owner}:${status.connection}:${status.epoch}:${version}:${personalizationRefresh}`}
+          status={status} records={records}
+          onChanged={() => channel.current?.postMessage("personalization-changed")} />
+      )}
+      <p className={styles.hint}><strong>외부 AI 전송 차단</strong> · 이 시범 기능은 승인된 제공자와 보관 조건이 없어 Drive 기억을 외부 AI에 보내지 않습니다. 전송하려면 별도 동의가 필요합니다.</p>
+      <p className={styles.hint}>이 기억은 검색·추천에 쓰지 않습니다. 기존 개인화 설정은 유지됩니다.</p>
     </main>
   );
 }

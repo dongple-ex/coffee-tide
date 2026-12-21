@@ -3,6 +3,7 @@ import { NextRequest } from "next/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GET as getProfile, PUT as putProfile } from "@/app/api/drive-memo/profile/route";
 import { GET as memoryStatus, POST as postMemory, PUT as putMemory } from "@/app/api/drive-memo/memory/route";
+import { POST as personalize } from "@/app/api/drive-memo/personalization/route";
 import { encryptIntegrationCredentials as seal, decryptIntegrationCredentials as open } from "@/lib/auth/integrationCrypto";
 import { MemoError } from "./common";
 import * as context from "./context";
@@ -37,6 +38,12 @@ function fixture() {
       return "OK";
     },
     async eval(_script: string, keys: string[], args: string[]) {
+      if (keys.length === 5 && keys[0].endsWith(":memory:personalization")) {
+        if ((data.get(keys[0]) ?? "") !== args[0]) { return 0; }
+        if (args[2] && keys.slice(1).some((key, index) => (data.get(key) ?? "") !== args[index + 2])) { return 0; }
+        data.set(keys[0], args[1]);
+        return 1;
+      }
       if (keys.length === 3 && keys[0].endsWith(":memory:consent")) {
         if ((data.get(keys[0]) ?? "") !== args[0]) { return 0; }
         if (args[2] && (data.get(keys[1]) !== args[2] || (data.get(keys[2]) ?? "") !== args[3])) { return -1; }
@@ -133,6 +140,157 @@ async function enableMemory() {
   const enabled = await (await memoryRequest(await status(), "enable")).json();
   return (await memoryRequest(enabled, "read")).json();
 }
+
+function personalization(owner: string, action: string, extra?: object) {
+  const origin = "http://localhost:3000";
+  return personalize(new NextRequest(origin + "/api/drive-memo/personalization", {
+    method: "POST", headers: { origin, "content-type": "application/json", "x-coffeetide-memo": "1" },
+    body: JSON.stringify({ owner, action, ...extra }),
+  }));
+}
+
+async function pilot() {
+  const setup = fixture();
+  const { ctx } = setup;
+  const identity = vi.spyOn(context, "memoContext").mockResolvedValue(ctx);
+  const saved = await (await approve(await enableMemory())).json();
+  const call = (action: string, extra?: object) => personalization(ctx.owner, action, extra);
+  const inspect = async () => (await call("inspect")).json();
+  const begin = async () => (await call("begin")).json();
+  const apply = (permit: string) => call("apply", { permit });
+  const change = async (ids: string[], override?: object) => {
+    const { revision, connection, version, epoch } = await inspect();
+    return call("configure", { revision, connection, version, epoch, ids, approved: true, ...override });
+  };
+  const ids = [saved.items[0].id];
+  const start = async () => {
+    expect((await change(ids)).status).toBe(200);
+    const { permit } = await begin();
+    expect(permit).toBeTruthy();
+    return permit as string;
+  };
+  return { ...setup, saved, ids, identity, call, inspect, begin, apply, change, start };
+}
+
+describe("웹 바리스타의 항목별 사용 동의", () => {
+  it("저장만 승인하면 본문을 읽지 않고 외부 전송과 임의 목적을 모두 거부한다", async () => {
+    const { read, call, begin, apply, change, ids } = await pilot();
+    read.mockClear();
+    expect(await begin()).toEqual({ permit: null, revision: "off", external: false });
+    expect((await apply(randomUUID())).status).toBe(403);
+    expect((await change(ids, { approved: false })).status).toBe(400);
+    expect((await change(ids, { external: true })).status).toBe(400);
+    expect((await call("external")).status).toBe(400);
+    expect((await call("begin", { provider: "another" })).status).toBe(400);
+    expect(read).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("승인한 항목의 표시 코드만 내보내고 선호와 기록 원문을 다시 쓰지 않는다", async () => {
+    const { saved, start, apply, change, data, ctx, write, files, inspect } = await pilot();
+    const added = await (await approve(saved, { selection: { key: "tone", value: "friendly", days: 7 } })).json();
+    const archive = Array.from(files.entries());
+    write.mockClear();
+    expect((await change([randomUUID()])).status).toBe(403);
+    const response = await apply(await start());
+    expect(response.headers.get("cache-control")).toContain("no-store");
+    expect(await response.json()).toEqual({
+      preferences: [{ key: "format", value: "bullets" }], now: expect.any(Number), expiresAt: expect.any(Number), external: false,
+    });
+    const approval = data.get(memoKey(ctx, "memory:personalization"))!;
+    expect(JSON.stringify(open(approval))).not.toMatch(/bullets|friendly/);
+    expect((await change([])).status).toBe(200);
+    expect((await inspect()).ids).toEqual([]);
+    expect(write).not.toHaveBeenCalled();
+    expect(Array.from(files.entries())).toEqual(archive);
+    expect((await (await memoryRequest(added, "read")).json()).items).toEqual(added.items);
+  });
+
+  it("개인화 철회·재동의 뒤에도 이전 답변과 오래된 동의 변경은 되살리지 않는다", async () => {
+    const { start, apply, inspect, change, ids, read } = await pilot();
+    const permit = await start();
+    const { revision } = await inspect();
+    expect((await change([])).status).toBe(200);
+    expect((await change(ids, { revision })).status).toBe(409);
+    const current = await start();
+    expect(current).not.toBe(permit);
+    read.mockClear();
+    expect((await apply(permit)).status).toBe(403);
+    expect(read).not.toHaveBeenCalled();
+    expect((await apply(current)).status).toBe(200);
+  });
+
+  it("동일 항목을 수정해도 새 버전은 다시 승인해야 한다", async () => {
+    const { start, apply, begin, saved, change, ids, read } = await pilot();
+    const permit = await start();
+    await approve(saved, { selection: { ...choice, value: "table" } });
+    read.mockClear();
+    expect((await begin()).permit).toBeNull();
+    expect((await apply(permit)).status).toBe(403);
+    expect((await change(ids, { version: saved.version })).status).toBe(409);
+    expect(read).not.toHaveBeenCalled();
+    expect((await (await apply(await start())).json()).preferences).toEqual([{ key: "format", value: "table" }]);
+  });
+
+  it("만료 경계에서는 연결만 갱신해도 기억을 읽거나 승인하지 않는다", async () => {
+    const { start, saved, read, begin, change, ids, ctx, data } = await pilot();
+    await start();
+    const limit = saved.items[0].expiresAt;
+    data.set(grantKey(ctx), seal({ session: ctx.session, token: randomUUID(), expires: limit + 60_000 }));
+    const time = vi.spyOn(Date, "now").mockReturnValue(limit - 1);
+    expect((await begin()).permit).toBeTruthy();
+    read.mockClear();
+    time.mockReturnValue(limit);
+    expect((await begin()).permit).toBeNull();
+    expect(read).not.toHaveBeenCalled();
+    expect((await change(ids)).status).toBe(403);
+  });
+
+  it("저장 동의 철회, 연결 해제, 세션 교체, 계정 전환 때 이전 사용 허가를 거부한다", async () => {
+    const { start, apply, connect, identity, ctx, saved, data, begin, read } = await pilot();
+    const permit = await start();
+    read.mockClear();
+    const other = connect();
+    identity.mockResolvedValue(other);
+    expect((await apply(permit)).status).toBe(403);
+    expect((await personalization(other.owner, "apply", { permit })).status).toBe(403);
+    identity.mockResolvedValue(connect(ctx.owner));
+    expect((await apply(permit)).status).toBe(403);
+    identity.mockResolvedValue(ctx);
+    data.set(generationKey(ctx), "paused:" + randomUUID());
+    expect((await begin()).permit).toBeNull();
+    expect((await apply(permit)).status).toBe(403);
+    expect((await memoryRequest(await status(), "disable")).status).toBe(200);
+    expect((await apply(permit)).status).toBe(403);
+    expect(saved.enabled).toBe(true);
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it("Drive 저장 위치를 읽을 수 없어도 개인화는 끌 수 있다", async () => {
+    const { start, ctx, change, data, apply, inspect, read } = await pilot();
+    const permit = await start();
+    data.set(memoKey(ctx, "memory:head"), seal({ owner: randomUUID() }));
+    read.mockClear();
+    expect((await apply(permit)).status).toBe(403);
+    expect((await change([])).status).toBe(200);
+    expect((await inspect()).ids).toEqual([]);
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it("Drive 응답을 기다리는 중 철회하면 결과를 반환하지 않는다", async () => {
+    const { start, apply, read, change } = await pilot();
+    const permit = await start();
+    const original = read.getMockImplementation()!;
+    read.mockImplementationOnce(async (...args) => {
+      const result = await original(...args);
+      expect((await change([])).status).toBe(200);
+      return result;
+    });
+    const response = await apply(permit);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: "conflict" });
+  });
+});
 
 describe("Drive AI 기억의 명시적 동의와 격리", () => {
   it("활성화 전에는 메타데이터만 보이고 승인 없는 저장·출처 바꿔치기를 거부한다", async () => {

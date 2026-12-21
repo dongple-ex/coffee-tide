@@ -14,6 +14,7 @@ export interface QaPair {
   id: string;
   userText?: string;
   aiText?: string;
+  answer?: CopilotMessage;
   fallback?: boolean;
   evidences?: KnowledgeEvidence[];
   mode?: ConversationTurnMode;
@@ -31,6 +32,7 @@ export function buildQaPairs(messages: CopilotMessage[]): QaPair[] {
     }
     if (current && !current.aiText) {
       current.aiText = msg.text;
+      current.answer = msg;
       current.fallback = msg.fallback;
       current.evidences = msg.evidences;
       current.mode = msg.mode;
@@ -38,6 +40,7 @@ export function buildQaPairs(messages: CopilotMessage[]): QaPair[] {
       current = {
         id: `qa-ai-${idx}`,
         aiText: msg.text,
+        answer: msg,
         fallback: msg.fallback,
         evidences: msg.evidences,
         mode: msg.mode,

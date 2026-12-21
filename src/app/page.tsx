@@ -102,6 +102,7 @@ import { CalendarDraftCard } from "./components/copilot/CalendarDraftCard";
 import { CloudDraftReviewCard } from "./components/copilot/CloudDraftReviewCard";
 import { CloudWriteApprovalCard } from "./components/copilot/CloudWriteApprovalCard";
 import { buildQaPairs, CopilotMessage } from "@/lib/copilotPairs";
+import { attachTurn, startBaristaTurn } from "./drive-memo/memory/personalizationClient";
 import IcedAmericano from "./components/icedAmericano";
 import { WelcomeCard } from "./components/WelcomeCard";
 import { WeatherWidget } from "./components/WeatherWidget";
@@ -353,6 +354,7 @@ export default function Home() {
   );
   const [phase, setPhase] = useState<Phase>("loading");
   const [authUserEmail, setAuthUserEmail] = useState<string>();
+  const [driveOwner, setDriveOwner] = useState<string>();
   const userScope = useMemo(() => computeUserScope(authUserEmail), [authUserEmail]);
   const terminalScopeRef = useRef(userScope);
   useEffect(() => {
@@ -3092,9 +3094,14 @@ export default function Home() {
     if (copilotConfig.aiProvider === "claude_cli" || copilotConfig.aiProvider === "codex_cli") {
       if (trackGlobalBusy) setCopilotBusy(true);
       try {
+        const turn = persistToFeed && driveOwner ? await startBaristaTurn(driveOwner) : null;
+        if (terminalScopeRef.current !== userScope) { return; }
         const reply = await askTerminalAi(copilotConfig.aiProvider, buildTerminalAiPrompt(question, copilotConfig, conversationHistory, options?.explicitMode));
         if (terminalScopeRef.current !== userScope) return;
-        if (persistToFeed) setCopilotMessages(previous => [...previous, { role: "ai", text: reply.answer, fallback: false }]);
+        if (persistToFeed) {
+          const message = attachTurn({ role: "ai", text: reply.answer, fallback: false }, turn);
+          setCopilotMessages(previous => [...previous, message]);
+        }
         speakVoiceResponse(reply.answer);
         return reply.answer;
       } catch (error) {
@@ -3176,8 +3183,10 @@ export default function Home() {
     }
 
     if (trackGlobalBusy) setCopilotBusy(true);
+    const mailChange = mailChangeRef.current;
+    const turn = persistToFeed && driveOwner ? await startBaristaTurn(driveOwner) : null;
     try {
-      const mailChange = mailChangeRef.current;
+      if (mailChange !== mailChangeRef.current) { return; }
       const res = await requestAiJob("/api/copilot", {
             question,
             items: merged.filter((i) => i.status !== "completed"),
@@ -3283,16 +3292,10 @@ export default function Home() {
       }
 
       if (persistToFeed) {
-        setCopilotMessages((prev) => [
-          ...prev,
-          {
-            role: "ai",
-            text: finalAnswer,
-            fallback: isFallback,
-            evidences: finalEvidences,
-            mode: json.mode,
-          },
-        ]);
+        const message = attachTurn({
+          role: "ai", text: finalAnswer, fallback: isFallback, evidences: finalEvidences, mode: json.mode,
+        }, turn);
+        setCopilotMessages((prev) => [...prev, message]);
       }
       speakVoiceResponse(finalAnswer);
       return finalAnswer;
@@ -3310,14 +3313,8 @@ export default function Home() {
       );
       if (localAnswer) {
         if (persistToFeed) {
-          setCopilotMessages((prev) => [
-            ...prev,
-            {
-              role: "ai",
-              text: localAnswer,
-              fallback: false,
-            },
-          ]);
+          const message = attachTurn({ role: "ai", text: localAnswer, fallback: false }, turn);
+          setCopilotMessages((prev) => [...prev, message]);
         }
         speakVoiceResponse(localAnswer);
         return localAnswer;
@@ -3769,6 +3766,7 @@ export default function Home() {
     >
       <HeaderControls
         key={userScope ?? "guest"}
+        onDriveOwner={setDriveOwner}
         theme={theme}
         onLogoutHandoff={() => void handleLogoutHandoff()}
         showConn={showConn}

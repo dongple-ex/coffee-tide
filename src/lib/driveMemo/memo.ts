@@ -96,6 +96,7 @@ async function checkAccess(ctx: DocumentContext, grant: Grant, lease?: string) {
     ctx.store.get(generationKey(ctx)),
     lease && ctx.store.get(ctx.key("lock")),
     ctx.memory && ctx.store.get(consentKey(ctx)),
+    ctx.memory?.authorizeRead?.(),
   ]);
   if (ctx.memory && (consent !== ctx.memory.raw || grant.connection !== ctx.memory.connection)) {
     throw new MemoError("permission");
@@ -163,10 +164,13 @@ export async function readMemo(session: MemoContext, target: Target = "memo") {
   return readConfirmed(ctx, grant, drive, state);
 }
 
+export async function memoryPointer(session: MemoContext, access: MemoryAccess) {
+  const { version, raw } = await current(documentContext(session, access));
+  return { version, raw };
+}
+
 export async function memoryVersion(session: MemoContext, access: MemoryAccess) {
-  const ctx = documentContext(session, access);
-  const { version } = await current(ctx);
-  return version;
+  return (await memoryPointer(session, access)).version;
 }
 
 async function reserve(ctx: DocumentContext, drive: MemoDrive, state: State, operation: string, text: string) {

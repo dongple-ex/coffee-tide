@@ -6,6 +6,8 @@ import CafeWait from "../cafeWait";
 import IcedAmericano from "../icedAmericano";
 import MarkdownLite, { copyTextToClipboard } from "../markdownLite";
 import { EvidencePanel } from "./EvidencePanel";
+import { BaristaAnswer } from "./BaristaAnswer";
+import { turnFor } from "../../drive-memo/memory/personalizationClient";
 import { UiIcon } from "../UiIcon";
 import { isConversationOnlyMode } from "@/lib/ai/conversation";
 import styles from "../../page.module.css";
@@ -86,6 +88,7 @@ export function CopilotConversation({
         </div>
       ) : (
         pairs.map((pair) => {
+          const turn = turnFor(pair.answer);
           const isExpanded = expandedKeys.has(pair.id);
           const isUnread = unreadKeys.has(pair.id) && !isExpanded;
           const isNaturalConversation = isConversationOnlyMode(pair.mode);
@@ -207,7 +210,8 @@ export function CopilotConversation({
                       </button>
                     </div>
                   )}
-                  <MarkdownLite text={pair.aiText} briefing={!isNaturalConversation} />
+                  {turn ? <BaristaAnswer turn={turn} text={pair.aiText} briefing={!isNaturalConversation} />
+                    : <MarkdownLite text={pair.aiText} briefing={!isNaturalConversation} />}
                   {!isNaturalConversation && (
                     <EvidencePanel evidences={pair.evidences} onCompleteItem={onCompleteItem} />
                   )}

@@ -86,14 +86,16 @@
   padding: 20px 0;
 }
 
-.form fieldset {
+.form fieldset,
+.details fieldset {
   min-width: 0;
   border: 0;
   padding: 0;
   margin: 0 0 14px;
 }
 
-.form legend {
+.form legend,
+.details legend {
   font-weight: 700;
   margin-bottom: 6px;
 }
@@ -119,4 +121,43 @@
 
 .form > div:last-child {
   justify-content: flex-end;
+}
+
+.personalization {
+  margin-top: 20px;
+}
+
+.personalization h2 {
+  font-size: 1.05rem;
+  letter-spacing: -0.025em;
+}
+
+.consentState {
+  font-weight: 600;
+  color: var(--button);
+}
+
+.details {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  padding: 18px 0;
+  font-size: 0.9rem;
+}
+
+.details fieldset {
+  margin: 6px 0 0;
+}
+
+.choices {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 186px), 1fr));
+}
+
+.choices input {
+  flex-shrink: 0;
+}
+
+.guidance {
+  color: var(--muted);
+  font-size: 0.84rem;
 }

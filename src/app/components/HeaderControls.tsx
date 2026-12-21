@@ -22,6 +22,7 @@ export interface HeaderControlsProps {
   isCanvasOpen?: boolean;
   canvasEnabled?: boolean;
   onOpenArchive?: () => void;
+  onDriveOwner?: (owner?: string) => void;
 }
 
 interface BeforeInstallPromptEvent extends Event {
@@ -39,6 +40,7 @@ export function HeaderControls({
   isCanvasOpen,
   canvasEnabled = true,
   onOpenArchive,
+  onDriveOwner,
 }: HeaderControlsProps) {
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [failedTitleSource, setFailedTitleSource] = useState<string | null>(null);
@@ -49,10 +51,11 @@ export function HeaderControls({
   useEffect(() => {
     const controller = new AbortController();
     void fetch("/api/drive-memo/status", { cache: "no-store", signal: controller.signal })
-      .then(async (response) => response.ok && (await response.json()).enabled === true)
-      .then((enabled) => {
+      .then(async (response) => response.ok ? await response.json() : null)
+      .then((status) => {
         if (!controller.signal.aborted) {
-          setMemoEnabled(enabled);
+          setMemoEnabled(status?.enabled === true);
+          onDriveOwner?.(status?.enabled && typeof status.owner === "string" ? status.owner : undefined);
         }
       })
       .catch(() => {
@@ -60,8 +63,11 @@ export function HeaderControls({
           setMemoEnabled(false);
         }
       });
-    return () => controller.abort();
-  }, []);
+    return () => {
+      controller.abort();
+      onDriveOwner?.(undefined);
+    };
+  }, [onDriveOwner]);
 
   useEffect(() => {
     const handleBeforeInstallPrompt = (e: Event) => {
