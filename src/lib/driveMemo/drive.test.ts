@@ -26,7 +26,7 @@ function mockDrive() {
   const contents = new Map<string, BodyInit>();
   const calls: { url: URL; init: RequestInit }[] = [];
   const mode = { dropUpload: false, dropMove: false, extraPermission: "", inherited: "", shareOnMove: false, omitVersion: false,
-    rootHidden: false, rootOwner: permission.id, rootId: root };
+    rootHidden: false, rootOwner: permission.id, rootId: root, sameOwner: false };
   const moves = () => calls.filter(({ init }) => init.method === "PATCH");
   const reads = () => calls.filter(({ url }) => url.searchParams.has("alt"));
 
@@ -43,6 +43,11 @@ function mockDrive() {
       return Response.json({ permissionId: mode.rootOwner, rootFolderId: mode.rootId });
     }
     if (path === "files/generateIds") { return Response.json({ ids: [folder, file] }); }
+    if (path === "files" && !init.method && query.has("q")) {
+      const children = query.get("q")!.includes("in parents");
+      return Response.json({ files: [...items.values()].filter(row =>
+        children ? Array.isArray(row.parents) && row.parents[0] === folder : row.mimeType === "application/vnd.google-apps.folder") });
+    }
     if (path === "files" && init.method === "POST") {
       const body = String(init.body);
       const multipart = query.get("uploadType") === "multipart";
@@ -73,6 +78,11 @@ function mockDrive() {
       if (mode.inherited === id) {
         return Response.json({ permissions: [{ ...permission, permissionDetails: [{ inherited: true }] }] });
       }
+      if (mode.sameOwner) {
+        return Response.json({ permissions: [{ ...permission, permissionDetails: [
+          { role: "owner", inherited: false }, { role: "writer", inherited: true },
+        ] }] });
+      }
       return Response.json({ permissions: [permission], nextPageToken: mode.extraPermission === id ? "page+2" : undefined });
     }
     if (init.method === "PATCH") {
@@ -98,6 +108,26 @@ async function saved() {
 }
 
 describe("MemoDrive", () => {
+  it("첫 저장이 중단되면 같은 계정 서명이 붙은 빈 폴더만 복구한다", async () => {
+    const { drive, calls, items, mode } = mockDrive();
+    expect(await drive.pendingFolder()).toBeNull();
+    await drive.ensureFolder(folder);
+    calls.length = 0;
+    expect(await drive.pendingFolder()).toBe(folder);
+    await expect(new MemoDrive(token, randomUUID()).pendingFolder()).rejects.toMatchObject({ code: "permission" });
+    mode.extraPermission = folder;
+    await expect(drive.pendingFolder()).rejects.toMatchObject({ code: "permission" });
+    mode.extraPermission = "";
+    mode.sameOwner = true;
+    expect(await drive.pendingFolder()).toBe(folder);
+    mode.inherited = folder;
+    await expect(drive.pendingFolder()).rejects.toMatchObject({ code: "permission", detail: "inherited" });
+    mode.inherited = "";
+    items.set(file, { id: file, parents: [folder] });
+    await expect(drive.pendingFolder()).rejects.toMatchObject({ code: "conflict" });
+    expect(calls.every(call => !call.init.method)).toBe(true);
+  });
+
   it("루트 항목이 404인 최소 권한에서 같은 계정의 루트 ID를 확인해 저장하고 재개한다", async () => {
     const { drive, calls, mode, items } = mockDrive();
     mode.rootHidden = true;

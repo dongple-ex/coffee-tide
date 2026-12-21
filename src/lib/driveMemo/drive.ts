@@ -5,6 +5,7 @@ import { digest, MemoError, signature } from "./common";
 
 const API = "https://www.googleapis.com";
 const FOLDER = "application/vnd.google-apps.folder";
+const FOLDER_NAME = "CoffeeTide · 개인 메모";
 const MAX_BYTES = 64_000;
 const FIELDS = "id,mimeType,parents,driveId,ownedByMe,owners(permissionId),shared,trashed,shortcutDetails(targetId),appProperties,version,size,sha256Checksum";
 
@@ -28,7 +29,7 @@ type Permission = {
   type: string;
   role: string;
   id: string;
-  permissionDetails?: { inherited: boolean }[];
+  permissionDetails?: { inherited: boolean; role?: string }[];
 };
 
 function checkId(id: string) {
@@ -129,21 +130,27 @@ export class MemoDrive {
     do {
       if (seen.has(page)) { throw new MemoError("permission"); }
       seen.add(page);
-      const path = `files/${id}/permissions?includePermissionsForView=published&fields=nextPageToken,permissions(id,type,role,permissionDetails(inherited))`;
+      const path = `files/${id}/permissions?includePermissionsForView=published&fields=nextPageToken,permissions(id,type,role,permissionDetails(inherited,role))`;
       const data = await this.json<{ permissions: Permission[]; nextPageToken?: string }>(
         page ? `${path}&pageToken=${encodeURIComponent(page)}` : path,
       );
       if (!Array.isArray(data.permissions)) { throw new MemoError("permission"); }
       for (const entry of data.permissions) {
-        if (found || entry?.type !== "user" || entry.role !== "owner" || entry.id !== owner ||
-            entry.permissionDetails?.some(detail => detail.inherited !== false)) {
-          throw new MemoError("permission");
+        if (found || entry?.type !== "user" || entry.role !== "owner" || entry.id !== owner) {
+          throw new MemoError("permission", 403, "sharing");
+        }
+        const details = entry.permissionDetails;
+        if (details?.some(detail => detail.inherited !== false) &&
+            !(details.some(detail => detail.inherited === false && detail.role === "owner") &&
+              details.every(detail => typeof detail.inherited === "boolean" &&
+                ["owner", "writer", "commenter", "reader"].includes(detail.role ?? "")))) {
+          throw new MemoError("permission", 403, "inherited");
         }
         found = true;
       }
       page = data.nextPageToken ?? "";
     } while (page);
-    if (!found) { throw new MemoError("permission"); }
+    if (!found) { throw new MemoError("permission", 403, "missing"); }
   }
 
   private async create(id: string, body: string, boundary?: string) {
@@ -179,15 +186,43 @@ export class MemoDrive {
     const { root } = await this.account();
     const { appProperties } = await this.inspect(id, FOLDER, [root], created);
     if (appProperties.ctFolder !== signature("folder", this.owner, id)) {
-      throw new MemoError("permission");
+      throw new MemoError("permission", 403, "signature");
     }
+  }
+
+  async pendingFolder(): Promise<string | null> {
+    const query = new URLSearchParams({
+      q: `trashed = false and mimeType = '${FOLDER}' and name = '${FOLDER_NAME}'`,
+      fields: "nextPageToken,incompleteSearch,files(id)",
+      spaces: "drive",
+      pageSize: "2",
+    });
+    type List = { files: { id: string }[]; nextPageToken?: string; incompleteSearch?: boolean };
+    const candidates = await this.json<List>(`files?${query}`);
+    if (!Array.isArray(candidates.files) || candidates.incompleteSearch ||
+        candidates.nextPageToken || candidates.files.length > 1) {
+      throw new MemoError("conflict");
+    }
+    if (candidates.files.length === 0) {
+      return null;
+    }
+    const id = candidates.files[0].id;
+    checkId(id);
+    await this.folder(id);
+    query.set("q", `'${id}' in parents`);
+    query.set("pageSize", "1");
+    const contents = await this.json<List>(`files?${query}`);
+    if (!Array.isArray(contents.files) || contents.incompleteSearch || contents.nextPageToken || contents.files.length) {
+      throw new MemoError("conflict");
+    }
+    return id;
   }
 
   async ensureFolder(id: string): Promise<void> {
     checkId(id);
     const { root, implicitRoot } = await this.account();
     const { item } = await this.create(id, JSON.stringify({
-      id, name: "CoffeeTide · 개인 메모", mimeType: FOLDER, parents: implicitRoot ? undefined : [root],
+      id, name: FOLDER_NAME, mimeType: FOLDER, parents: implicitRoot ? undefined : [root],
       appProperties: { ctFolder: signature("folder", this.owner, id) },
     }));
     await this.folder(id, item);

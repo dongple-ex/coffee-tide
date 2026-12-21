@@ -9,7 +9,7 @@ const headers = { "Cache-Control": "private, no-store", "Vary": "Cookie" };
 
 function failure(error: unknown) {
   const reason = error instanceof MemoError ? error : new MemoError("unavailable");
-  return NextResponse.json({ error: reason.code }, { status: reason.status, headers });
+  return NextResponse.json({ error: reason.code, detail: reason.detail }, { status: reason.status, headers });
 }
 
 export async function GET() {

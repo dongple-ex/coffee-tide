@@ -25,6 +25,12 @@ const errors = {
 };
 
 type Issue = keyof typeof errors;
+const permissionIssues = {
+  sharing: "전용 폴더나 파일에 소유자 외의 권한이 있습니다. 공유 상태를 확인해 주세요.",
+  inherited: "전용 폴더나 파일의 직접 소유 권한을 확인하지 못했습니다. 상위 폴더의 권한을 확인해 주세요.",
+  missing: "Drive에서 소유자의 권한 목록을 받지 못했습니다. 연결을 확인해 주세요.",
+  signature: "같은 이름의 폴더를 이 계정의 전용 폴더로 확인할 수 없습니다.",
+};
 type Memo = {
   owner: string;
   ticket: string;
@@ -34,10 +40,10 @@ type Memo = {
   blocked?: "conflict" | "permission" | "expired";
 };
 type Action = "open" | "save" | "resume";
-type View = { memo?: Memo; issue?: Issue; busy?: Action; locked?: boolean; disconnected?: boolean };
+type View = { memo?: Memo; issue?: Issue; detail?: string; busy?: Action; locked?: boolean; disconnected?: boolean };
 
 class MemoFailure extends Error {
-  constructor(readonly issue: Issue) {
+  constructor(readonly issue: Issue, readonly detail?: string) {
     super(issue);
   }
 }
@@ -57,7 +63,10 @@ async function requestMemo(signal: AbortSignal, status: boolean, save?: Memo) {
     throw new MemoFailure(fallback);
   });
   if (!response.ok) {
-    throw new MemoFailure(typeof data?.error === "string" && Object.hasOwn(errors, data.error) ? data.error : fallback);
+    const issue = typeof data?.error === "string" && Object.hasOwn(errors, data.error) ? data.error : fallback;
+    const detail = issue === "permission" && typeof data?.detail === "string" && Object.hasOwn(permissionIssues, data.detail)
+      ? permissionIssues[data.detail as keyof typeof permissionIssues] : undefined;
+    throw new MemoFailure(issue, detail);
   }
   return data;
 }
@@ -153,7 +162,8 @@ export default function DriveMemoPage() {
         : code === "conflict" ? "conflict"
         : code === "expired" || code === "scope" ? "expired" : memo?.blocked;
       const hide = !verified || ["auth", "disabled", "account", "permission"].includes(code);
-      setView({ memo: memo && { ...memo, blocked: block }, issue: code, locked: hide });
+      setView({ memo: memo && { ...memo, blocked: block }, issue: code, locked: hide,
+        detail: error instanceof MemoFailure ? error.detail : undefined });
     } finally {
       if (request.current === controller) {
         request.current = null;
@@ -333,7 +343,7 @@ export default function DriveMemoPage() {
             <span className={styles.symbol}><UiIcon name={busy ? "refresh" : "chapters"} size={32} /></span>
             {busy ? <p role="status">{busy === "resume" ? "계정을 확인하는 중입니다." : "메모를 불러오는 중입니다."}</p> : (
               <>
-                {issue ? <p role="alert">{errors[issue]}</p> : (
+                {issue ? <p role="alert">{view.detail ?? errors[issue]}</p> : (
                   <>
                     <h2>내 Drive에서 이어 쓰기</h2>
                     <p>로그인한 Google 계정으로 연결해 주세요.<br />기존 메모와 설정은 그대로 유지됩니다.</p>

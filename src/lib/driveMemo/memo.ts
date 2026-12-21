@@ -8,7 +8,7 @@ import { MemoDrive } from "./drive";
 
 type Head = { owner: string; folder: string; id: string; version: string; operation: string };
 type Ticket = { binding: string; version: string | null; operation: string };
-type Reservation = { folder: string; id: string; request: string };
+type Reservation = { folder: string; id: string; request: string; recovered?: boolean };
 
 const commit = `
 if redis.call("GET",KEYS[1]) ~= ARGV[1] then return -1 end
@@ -41,6 +41,9 @@ function binding(ctx: MemoContext, grant: Grant) {
 
 async function readConfirmed(ctx: MemoContext, grant: Grant, drive: MemoDrive, state: State) {
   const { head, version } = state;
+  if (!head) {
+    await drive.pendingFolder();
+  }
   const text = head ? (await drive.read(head.folder, head.id, head.version)).text : "";
   if (grant.expires <= Date.now() || await ctx.store.get(grantKey(ctx)) !== grant.raw) {
     throw new MemoError("expired");
@@ -65,8 +68,9 @@ async function reserve(ctx: MemoContext, drive: MemoDrive, state: State, operati
   const request = signature("request", ctx.owner, operation, text);
   let raw = await ctx.store.get<string>(key);
   if (!raw) {
-    const [id, folder] = await drive.allocate(state.head ? 1 : 2);
-    const candidate = seal({ id, folder: state.head?.folder ?? folder, request } satisfies Reservation);
+    const existing = state.head?.folder ?? await drive.pendingFolder();
+    const [id, folder] = await drive.allocate(existing ? 1 : 2);
+    const candidate = seal({ id, folder: existing ?? folder, request, recovered: !!existing } satisfies Reservation);
     const created = await ctx.store.set(key, candidate, { nx: true, ex: 3700 });
     raw = created === "OK" ? candidate : await ctx.store.get<string>(key);
   }
@@ -110,10 +114,10 @@ export async function saveMemo(ctx: MemoContext, input: unknown) {
     if (state.version !== ticket.version) {
       throw new MemoError("conflict");
     }
-    const { folder, id } = await reserve(ctx, drive, state, ticket.operation, text);
+    const { folder, id, recovered } = await reserve(ctx, drive, state, ticket.operation, text);
     if (state.head) {
       await drive.read(folder, state.head.id, state.head.version);
-    } else {
+    } else if (!recovered) {
       await drive.ensureFolder(folder);
     }
     if (await ctx.store.get(grantKey(ctx)) !== grant.raw || grant.expires <= Date.now()) {

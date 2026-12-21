@@ -17,7 +17,11 @@ const statuses = {
 } as const;
 
 export class MemoError extends Error {
-  constructor(readonly code: keyof typeof statuses, readonly status: number = statuses[code]) {
+  constructor(
+    readonly code: keyof typeof statuses,
+    readonly status: number = statuses[code],
+    readonly detail?: "sharing" | "inherited" | "missing" | "signature",
+  ) {
     super(code);
   }
 }
