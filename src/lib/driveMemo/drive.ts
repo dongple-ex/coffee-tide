@@ -58,12 +58,13 @@ async function driveError(response: Response): Promise<MemoError> {
 }
 
 export class MemoDrive {
-  private identity?: { permissionId: string; root: string };
+  private identity?: { permissionId: string; root: string; implicitRoot: boolean };
 
   constructor(private readonly token: string, private readonly owner: string) {}
 
   private async request(path: string, init?: RequestInit): Promise<Response> {
-    const response = await fetch(`${API}${path.startsWith("upload/") ? "/" : "/drive/v3/"}${path}`, {
+    const prefix = path.startsWith("upload/") || path.startsWith("drive/v2/") ? "/" : "/drive/v3/";
+    const response = await fetch(`${API}${prefix}${path}`, {
       ...init,
       headers: { ...init?.headers, Authorization: `Bearer ${this.token}` },
       redirect: "error",
@@ -87,11 +88,26 @@ export class MemoDrive {
     if (!this.identity) {
       const [about, folder] = await Promise.all([
         this.json<{ user: { permissionId: string } }>("about?fields=user(permissionId)"),
-        this.json<{ id: string }>("files/root?fields=id"),
+        this.json<{ id: string }>("files/root?fields=id").catch((error: unknown) => {
+          if (error instanceof MemoError && error.status === 404) {
+            return null;
+          }
+          throw error;
+        }),
       ]);
-      if (!about.user?.permissionId || !folder.id) { throw new MemoError("account"); }
-      checkId(folder.id);
-      this.identity = { permissionId: about.user.permissionId, root: folder.id };
+      const permissionId = about.user?.permissionId;
+      if (!permissionId) { throw new MemoError("account"); }
+      let root = folder?.id;
+      if (!folder) {
+        const account = await this.json<{ rootFolderId: string; permissionId: string }>(
+          "drive/v2/about?fields=rootFolderId,permissionId",
+        );
+        if (account.permissionId !== permissionId) { throw new MemoError("account"); }
+        root = account.rootFolderId;
+      }
+      if (!root) { throw new MemoError("account"); }
+      checkId(root);
+      this.identity = { permissionId, root, implicitRoot: !folder };
     }
     return this.identity;
   }
@@ -169,9 +185,9 @@ export class MemoDrive {
 
   async ensureFolder(id: string): Promise<void> {
     checkId(id);
-    const { root } = await this.account();
+    const { root, implicitRoot } = await this.account();
     const { item } = await this.create(id, JSON.stringify({
-      id, name: "CoffeeTide · 개인 메모", mimeType: FOLDER, parents: [root],
+      id, name: "CoffeeTide · 개인 메모", mimeType: FOLDER, parents: implicitRoot ? undefined : [root],
       appProperties: { ctFolder: signature("folder", this.owner, id) },
     }));
     await this.folder(id, item);
@@ -240,10 +256,10 @@ export class MemoDrive {
     if (folder === id || Buffer.byteLength(text) > MAX_BYTES || !text.isWellFormed()) {
       throw new MemoError("invalid");
     }
-    const { root } = await this.account();
+    const { root, implicitRoot } = await this.account();
     const ctDigest = digest(text);
     const metadata = {
-      id, name: `memo-${id}.txt`, mimeType: "text/plain", parents: [root],
+      id, name: `memo-${id}.txt`, mimeType: "text/plain", parents: implicitRoot ? undefined : [root],
       appProperties: { ctDigest, ctMemo: signature("memo", this.owner, folder, id, ctDigest) },
     };
     const boundary = randomUUID();
