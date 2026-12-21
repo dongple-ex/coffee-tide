@@ -1,10 +1,14 @@
 import { randomUUID } from "node:crypto";
+import { NextRequest } from "next/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { GET as getProfile, PUT as putProfile } from "@/app/api/drive-memo/profile/route";
 import { encryptIntegrationCredentials as seal, decryptIntegrationCredentials as open } from "@/lib/auth/integrationCrypto";
 import { MemoError } from "./common";
+import * as context from "./context";
 import { generationKey, grantKey, memoKey, type MemoContext } from "./context";
 import { MemoDrive } from "./drive";
 import { readMemo, saveMemo } from "./memo";
+import { serializeProfile } from "./profile";
 
 vi.mock("@/lib/auth/apiGuard", () => ({ requireSignedInUser: vi.fn() }));
 vi.mock("@/lib/auth/google", () => ({ isGoogleConfigured: vi.fn() }));
@@ -86,11 +90,148 @@ function fixture() {
   return { ctx, connect, data, files, allocate, ensureFolder, read, write, afterUpload, afterCommit };
 }
 
-async function draft(ctx: MemoContext, text: string) {
-  const response = await readMemo(ctx);
+async function draft(ctx: MemoContext, text: string, kind: "memo" | "profile" = "memo") {
+  const response = await readMemo(ctx, kind);
   if (!("ticket" in response)) { throw new Error("Expected a connected memo"); }
   return { ticket: response.ticket, version: response.version, text };
 }
+
+describe("개인 Drive 프로필 저장", () => {
+  const profile = { displayName: "합성 계정", role: "검증 담당", bio: "둘째 줄\n🌊", customInstructions: "짧은 답변" };
+  const initial = serializeProfile(profile);
+  const revised = serializeProfile({ ...profile, role: "수정한 직무" });
+
+  it("시범 프로필 API에서 새 프로필을 저장해도 메모 API의 원본은 유지된다", async () => {
+    const { ctx } = fixture();
+    vi.spyOn(context, "memoContext").mockResolvedValue(ctx);
+    await saveMemo(ctx, await draft(ctx, "메모 원본"));
+    const empty = await (await getProfile()).json();
+    expect(empty).toMatchObject({ connected: true, text: "", version: null });
+    const origin = "http://localhost:3000";
+    const result = await putProfile(new NextRequest(origin + "/api/drive-memo/profile", {
+      method: "PUT",
+      headers: { origin, "content-type": "application/json", "x-coffeetide-memo": "1" },
+      body: JSON.stringify({ text: initial, version: empty.version, ticket: empty.ticket }),
+    }));
+    expect(result.status).toBe(200);
+    const saved = await result.json();
+    expect(saved.text).toBe(initial);
+    expect(await (await getProfile()).json()).toMatchObject({ text: initial, version: saved.version });
+    expect(await readMemo(ctx)).toMatchObject({ text: "메모 원본" });
+  });
+
+  it("메모와 프로필 간에 저장 표식이나 확정 위치를 바꿔 사용할 수 없다", async () => {
+    const { ctx, data, files, write, read } = fixture();
+    const memoDraft = await draft(ctx, "기존 메모");
+    const newProfile = await draft(ctx, initial, "profile");
+    await expect(saveMemo(ctx, newProfile)).rejects.toMatchObject({ code: "expired" });
+    await expect(saveMemo(ctx, { ...memoDraft, text: initial }, "profile")).rejects.toMatchObject({ code: "expired" });
+    expect(write).not.toHaveBeenCalled();
+    const memo = await saveMemo(ctx, memoDraft);
+    const added = await saveMemo(ctx, newProfile, "profile");
+    expect(added.owner).toBe(memo.owner);
+    expect(added.connection === memo.connection).toBe(true);
+    expect(added.version).not.toBe(memo.version);
+    const edited = await saveMemo(ctx, await draft(ctx, revised, "profile"), "profile");
+    expect(edited.version).not.toBe(added.version);
+    expect(await readMemo(ctx)).toMatchObject({ text: memoDraft.text, version: memo.version });
+    const [memoFile, first, second] = [...files.values()];
+    expect(memoFile.folder).not.toBe(first.folder);
+    expect(first.folder).toBe(second.folder);
+    expect([memoFile.text, first.text, second.text]).toEqual([memoDraft.text, initial, revised]);
+    expect([...data.keys()].filter(key => key.includes(":profile:write:"))).toHaveLength(2);
+    const profileHead = memoKey(ctx, "profile:head");
+    const memoHead = memoKey(ctx, "head");
+    const raw = data.get(profileHead)!;
+    expect(JSON.stringify(open(raw))).not.toContain(profile.displayName);
+    data.set(profileHead, data.get(memoHead)!);
+    data.set(memoHead, raw);
+    read.mockClear();
+    await expect(readMemo(ctx, "profile")).rejects.toMatchObject({ code: "permission" });
+    await expect(readMemo(ctx)).rejects.toMatchObject({ code: "permission" });
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it("다른 계정과 세션의 표식은 거부하고 본인은 새 세션에서 같은 프로필을 다시 연다", async () => {
+    const { ctx, connect, write } = fixture();
+    const other = connect();
+    const renewed = connect(ctx.owner);
+    const input = await draft(ctx, initial, "profile");
+    await expect(saveMemo(renewed, input, "profile")).rejects.toMatchObject({ code: "expired" });
+    await expect(saveMemo(other, input, "profile")).rejects.toMatchObject({ code: "expired" });
+    const result = await saveMemo(ctx, input, "profile");
+    expect(await saveMemo(ctx, input, "profile")).toMatchObject({ version: result.version });
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(await readMemo(renewed, "profile")).toMatchObject({ text: initial, version: result.version });
+    expect(await readMemo(other, "profile")).toMatchObject({ text: "", version: null });
+    await saveMemo(other, await draft(other, revised, "profile"), "profile");
+    expect(await readMemo(ctx, "profile")).toMatchObject({ text: initial });
+    expect(await readMemo(other, "profile")).toMatchObject({ text: revised });
+  });
+
+  it("동시 프로필 저장은 한 건만 확정하며 메모 저장은 독립적으로 진행한다", async () => {
+    const { ctx, afterUpload, connect, files } = fixture();
+    const other = connect(ctx.owner);
+    const first = await draft(ctx, initial, "profile");
+    const second = await draft(other, revised, "profile");
+    const ready = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    afterUpload.mockImplementationOnce(async () => {
+      ready.resolve();
+      await resume.promise;
+    });
+    const saving = saveMemo(ctx, first, "profile");
+    await ready.promise;
+    try {
+      await expect(saveMemo(other, second, "profile")).rejects.toMatchObject({ code: "retry" });
+      await saveMemo(ctx, await draft(ctx, "동시 메모"));
+    } finally {
+      resume.resolve();
+    }
+    await saving;
+    await expect(saveMemo(other, second, "profile")).rejects.toMatchObject({ code: "conflict" });
+    expect(await readMemo(other, "profile")).toMatchObject({ text: initial });
+    expect(await readMemo(other)).toMatchObject({ text: "동시 메모" });
+    expect(files.size).toBe(2);
+  });
+
+  it("새 프로필에 빈 값, 허용 외 필드, 중복 키, 깨진 문자열을 쓰지 않는다", async () => {
+    const { ctx, write, allocate } = fixture();
+    const input = await draft(ctx, initial, "profile");
+    for (const text of ["", "평문", "{}", JSON.stringify({ ...profile, settings: {} }),
+      initial.replace("{", '{"role":"중복",'), serializeProfile({ ...profile, role: "\uD800" }),
+      serializeProfile({ ...profile, bio: "가".repeat(1001) }),
+      serializeProfile({ displayName: "", role: " ", bio: "\r\n", customInstructions: "\t" })]) {
+      await expect(saveMemo(ctx, { ...input, text }, "profile")).rejects.toMatchObject({ code: "invalid" });
+    }
+    expect(allocate).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it("손상된 기존 프로필을 표시하거나 덮어쓰지 않는다", async () => {
+    const { ctx, files, write } = fixture();
+    await saveMemo(ctx, await draft(ctx, initial, "profile"), "profile");
+    const next = await draft(ctx, revised, "profile");
+    const [file] = files.values();
+    file.text = JSON.stringify({ ...profile, untrusted: true });
+    await expect(readMemo(ctx, "profile")).rejects.toMatchObject({ code: "conflict" });
+    await expect(saveMemo(ctx, next, "profile")).rejects.toMatchObject({ code: "conflict" });
+    expect(write).toHaveBeenCalledTimes(1);
+  });
+
+  it("프로필 저장 도중 연결을 해제하면 이전 위치만 남고 메모와 함께 잠긴다", async () => {
+    const { ctx, data, afterUpload } = fixture();
+    await saveMemo(ctx, await draft(ctx, "메모"));
+    await saveMemo(ctx, await draft(ctx, initial, "profile"), "profile");
+    const key = memoKey(ctx, "profile:head");
+    const original = data.get(key);
+    afterUpload.mockImplementationOnce(async () => { data.set(generationKey(ctx), randomUUID()); });
+    await expect(saveMemo(ctx, await draft(ctx, revised, "profile"), "profile")).rejects.toMatchObject({ code: "expired" });
+    expect(data.get(key) === original).toBe(true);
+    expect(await readMemo(ctx, "profile")).toEqual({ connected: false });
+    expect(await readMemo(ctx)).toEqual({ connected: false });
+  });
+});
 
 describe("개인 Drive 메모 저장", () => {
   it("다른 세션에서 연결 해제한 뒤 진행 중인 쓰기와 늦은 읽기를 거부한다", async () => {

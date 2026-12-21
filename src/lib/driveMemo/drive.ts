@@ -5,7 +5,11 @@ import { digest, MemoError, signature } from "./common";
 
 const API = "https://www.googleapis.com";
 const FOLDER = "application/vnd.google-apps.folder";
-const FOLDER_NAME = "CoffeeTide · 개인 메모";
+const formats = {
+  memo: { folder: "CoffeeTide · 개인 메모", mime: "text/plain", extension: "txt" },
+  profile: { folder: "CoffeeTide · 개인 프로필", mime: "application/json", extension: "json" },
+} as const;
+export type DriveDocument = keyof typeof formats;
 const MAX_BYTES = 64_000;
 const FIELDS = "id,mimeType,parents,driveId,ownedByMe,owners(permissionId),shared,trashed,shortcutDetails(targetId),appProperties,version,size,sha256Checksum";
 
@@ -31,6 +35,10 @@ type Permission = {
   id: string;
   permissionDetails?: { inherited: boolean; role?: string }[];
 };
+
+export function documentOwner(owner: string, kind: DriveDocument) {
+  return kind === "profile" ? signature("profile", owner) : owner;
+}
 
 function checkId(id: string) {
   if (typeof id !== "string" || !/^[\w-]+$/.test(id) || id === "root" || id === "generateIds") {
@@ -66,12 +74,18 @@ class AdvancedVersion extends MemoError {
 
 export class MemoDrive {
   private identity?: { permissionId: string; root: string; implicitRoot: boolean };
+  private readonly owner: string;
+  private readonly format: (typeof formats)[DriveDocument];
 
   constructor(
     private readonly token: string,
-    private readonly owner: string,
+    owner: string,
     private readonly checkAccess?: () => Promise<void>,
-  ) {}
+    private readonly kind: DriveDocument = "memo",
+  ) {
+    this.owner = documentOwner(owner, kind);
+    this.format = formats[kind];
+  }
 
   private async request(path: string, init?: RequestInit): Promise<Response> {
     if (init?.method || path.endsWith("?alt=media")) {
@@ -205,7 +219,7 @@ export class MemoDrive {
 
   async pendingLocation(requireEmpty = false, legacyOnly = false) {
     const query = new URLSearchParams({
-      q: `trashed = false and mimeType = '${FOLDER}' and name = '${FOLDER_NAME}'`,
+      q: `trashed = false and mimeType = '${FOLDER}' and name = '${this.format.folder}'`,
       fields: "nextPageToken,incompleteSearch,files(id)",
       spaces: "drive",
       pageSize: "2",
@@ -225,7 +239,7 @@ export class MemoDrive {
     query.set("q", `'${id}' in parents`);
     const contents = await this.json<List>(`files?${query}`);
     if (!Array.isArray(contents.files) || contents.incompleteSearch || contents.nextPageToken ||
-        contents.files.length > 1 || (requireEmpty && contents.files.length)) {
+        contents.files.length > 1 || ((requireEmpty || this.kind === "profile") && contents.files.length)) {
       throw new MemoError("conflict");
     }
     if (!contents.files.length) {
@@ -248,7 +262,7 @@ export class MemoDrive {
     checkId(id);
     const { root, implicitRoot } = await this.account();
     const { item } = await this.create(id, JSON.stringify({
-      id, name: FOLDER_NAME, mimeType: FOLDER, parents: implicitRoot ? undefined : [root],
+      id, name: this.format.folder, mimeType: FOLDER, parents: implicitRoot ? undefined : [root],
       appProperties: { ctFolder: signature("folder", this.owner, id) },
     }));
     await this.folder(id, item);
@@ -256,7 +270,7 @@ export class MemoDrive {
 
   private async memo(folder: string, id: string, created?: Item) {
     const { root } = await this.account();
-    const item = await this.inspect(id, "text/plain", created ? [root, folder] : [folder], created);
+    const item = await this.inspect(id, this.format.mime, created ? [root, folder] : [folder], created);
     const { ctDigest, ctMemo } = item.appProperties;
     if (!/^[a-f0-9]{64}$/.test(ctDigest) || ctMemo !== signature("memo", this.owner, folder, id, ctDigest)) {
       throw new MemoError("permission");
@@ -336,13 +350,13 @@ export class MemoDrive {
     const { root, implicitRoot } = await this.account();
     const ctDigest = digest(text);
     const metadata = {
-      id, name: `memo-${id}.txt`, mimeType: "text/plain", parents: implicitRoot ? undefined : [root],
+      id, name: `${this.kind}-${id}.${this.format.extension}`, mimeType: this.format.mime, parents: implicitRoot ? undefined : [root],
       appProperties: { ctDigest, ctMemo: signature("memo", this.owner, folder, id, ctDigest), ctRequiresHead: "1" },
     };
     const boundary = randomUUID();
     const body = [
       `--${boundary}`, "Content-Type: application/json; charset=UTF-8", "", JSON.stringify(metadata),
-      `--${boundary}`, "Content-Type: text/plain; charset=UTF-8", "", text, `--${boundary}--`, "",
+      `--${boundary}`, `Content-Type: ${this.format.mime}; charset=UTF-8`, "", text, `--${boundary}--`, "",
     ].join("\r\n");
     const created = await this.create(id, body, boundary);
     const item = await this.memo(folder, id, created.item);

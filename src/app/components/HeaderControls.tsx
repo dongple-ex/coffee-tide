@@ -113,8 +113,8 @@ export function HeaderControls({
               target="_blank"
               rel="noopener noreferrer"
               className={`${styles.connMenuBtn} ${headerStyles.iconButton} ${headerStyles.memo}`}
-              title="Drive 개인 메모"
-              aria-label="Drive 개인 메모 열기 (새 창)"
+              title="Drive 개인 메모와 프로필"
+              aria-label="Drive 개인 메모와 프로필 열기 (새 창)"
             >
               <UiIcon name="pencil" />
             </Link>

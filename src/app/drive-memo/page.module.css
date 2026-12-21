@@ -61,6 +61,67 @@
   color: var(--muted);
 }
 
+.titleRow,
+.recoveryBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 16px;
+  flex-wrap: wrap;
+}
+
+.switcher {
+  padding: 9px 14px;
+  color: var(--button);
+  border-radius: var(--radius);
+  background: var(--accent-dim);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.recovery {
+  font-size: 0.84rem;
+  color: var(--muted);
+  border-bottom: 1px solid var(--border);
+  padding: 4px 0;
+}
+
+.recoveryBar {
+  min-height: 44px;
+}
+
+.recoveryBar .actions {
+  margin: 0;
+}
+
+.recoveryBar button,
+.candidates button {
+  color: var(--button);
+  font-size: inherit;
+}
+
+.candidates {
+  padding: 14px 16px 6px;
+  background: var(--accent-dim);
+  border-radius: var(--radius);
+  margin: 10px 0;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.candidates strong {
+  color: var(--text);
+}
+
+.candidates button {
+  padding-inline: 0;
+  white-space: normal;
+}
+
+.recovery [role="alert"] {
+  color: var(--alert);
+}
+
 .paper {
   background: var(--card);
   border: 1px solid var(--border);
@@ -110,7 +171,7 @@
   background: color-mix(in srgb, var(--text) 7%, var(--card));
 }
 
-.page :is(button, a, textarea, pre):focus-visible {
+.page :is(button, a, textarea, input, pre):focus-visible {
   outline: 2px solid var(--text);
   outline-offset: 3px;
 }

@@ -1,3 +1,6 @@
+import { isValidProfile, parseProfile } from "@/lib/driveMemo/profile";
+import type { DraftEntry } from "./draftStore";
+
 export const MAX_LENGTH = 16000;
 export const errors = {
   denied: "Drive 연결을 취소했습니다. 기존 로그인과 설정은 그대로 유지됩니다.",
@@ -5,7 +8,7 @@ export const errors = {
   auth: "로그인이 필요합니다. CoffeeTide에 로그인한 뒤 다시 시도해 주세요.",
   account: "현재 계정으로 이 메모에 접근할 수 없습니다. 로그인한 계정을 확인해 주세요.",
   expired: "Drive 연결이 만료되었습니다. 같은 Google 계정으로 다시 연결해 주세요.",
-  paused: "개인 메모의 Drive 연결을 해제했습니다. Drive 파일과 다른 Google 연동은 그대로 유지됩니다.",
+  paused: "개인 메모와 프로필의 Drive 연결을 해제했습니다. Drive 파일과 다른 Google 연동은 그대로 유지됩니다.",
   changed: "연결이 바뀌었습니다. 불러온 메모와 초안을 확인한 뒤 다시 저장해 주세요.",
   scope: "개인 메모를 저장하려면 Drive 접근 권한이 필요합니다.",
   conflict: "최신본을 확인하지 못했습니다. 내 초안을 유지했으니 다시 열어 주세요.",
@@ -25,12 +28,13 @@ const permissionIssues = {
 };
 type Binding = { owner: string; connection: string };
 type SaveRequest = { text: string; version: string | null; ticket: string };
-type Memo = Binding & {
+export type Memo = Binding & {
   ticket: string;
   version: string | null;
   text: string;
   draft: string;
   comparing?: boolean;
+  recovered?: DraftEntry["recovered"];
 };
 export type Action = "open" | "save" | "resume" | "disconnect" | "export";
 export type View = {
@@ -51,7 +55,7 @@ class MemoFailure extends Error {
   }
 }
 
-async function requestMemo(signal: AbortSignal, path: "" | "/status" | "/disconnect", body?: Binding | SaveRequest) {
+async function requestMemo(signal: AbortSignal, path: "" | "/profile" | "/status" | "/disconnect", body?: Binding | SaveRequest) {
   const response = await fetch(`/api/drive-memo${path}`, {
     cache: "no-store",
     signal,
@@ -116,10 +120,16 @@ export async function connectionProblem(signal: AbortSignal, binding: Binding): 
   }
 }
 
-export function canSave(view: View) {
+export function canSave(view: View, profile = false) {
   const { memo, locked, busy } = view;
-  return !!memo && !locked && !busy && !view.confirming && !memo.comparing && memo.draft !== memo.text &&
-    !!memo.draft.trim() && memo.draft.length <= MAX_LENGTH;
+  if (!memo || locked || busy || view.confirming || memo.comparing || memo.draft === memo.text) {
+    return false;
+  }
+  if (profile) {
+    const fields = parseProfile(memo.draft);
+    return !!fields && isValidProfile(fields);
+  }
+  return !!memo.draft.trim() && memo.draft.length <= MAX_LENGTH;
 }
 
 function reconcile(previous: Memo | undefined, latest: Omit<Memo, "draft">, conflict: boolean): Memo {
@@ -128,15 +138,17 @@ function reconcile(previous: Memo | undefined, latest: Omit<Memo, "draft">, conf
   const changed = previous && (previous.version !== latest.version || previous.text !== latest.text);
   const comparing = draft !== latest.text && !!(previous?.comparing || conflict || changed);
   const reuse = dirty && !conflict && !changed && previous.connection === latest.connection;
-  return { ...latest, draft, comparing, ticket: reuse ? previous.ticket : latest.ticket };
+  const recovered = draft !== latest.text ? previous?.recovered : undefined;
+  return { ...latest, draft, comparing, recovered, ticket: reuse ? previous.ticket : latest.ticket };
 }
 
 export async function runAction(view: View, action: Action, signal: AbortSignal, oauthError?: Issue,
-  onExport?: (text: string) => void): Promise<View> {
+  onExport?: (text: string) => void, profile = false): Promise<View> {
+  const path = profile ? "/profile" : "";
   const { memo, issue } = view;
   const binding = view.binding ?? memo;
   const owner = binding?.owner ?? view.owner;
-  if ((action === "save" && !canSave(view)) || (!memo && action === "export") || (!binding && action === "disconnect")) {
+  if ((action === "save" && !canSave(view, profile)) || (!memo && action === "export") || (!binding && action === "disconnect")) {
     return view;
   }
   let verified = false;
@@ -175,12 +187,12 @@ export async function runAction(view: View, action: Action, signal: AbortSignal,
       ? { text: memo.draft, version: memo.version, ticket: memo.ticket } : undefined;
     reading = true;
     let conflict = false;
-    const data = await requestMemo(signal, "", save).catch((error: unknown) => {
+    const data = await requestMemo(signal, path, save).catch((error: unknown) => {
       if (!save || !(error instanceof MemoFailure) || error.issue !== "conflict") {
         throw error;
       }
       conflict = true;
-      return requestMemo(signal, "");
+      return requestMemo(signal, path);
     });
     reading = false;
     if (owner && data?.owner !== owner) {
@@ -195,6 +207,10 @@ export async function runAction(view: View, action: Action, signal: AbortSignal,
         typeof data.ticket !== "string" || !data.ticket || typeof data.text !== "string" ||
         (data.version !== null && typeof data.version !== "string")) {
       throw new MemoFailure("unavailable");
+    }
+    if (profile && data.version !== null) {
+      const parsed = parseProfile(data.text);
+      if (!parsed || !isValidProfile(parsed)) { throw new MemoFailure("permission"); }
     }
     if (save && !conflict && (data.version === null || data.text !== memo?.draft)) {
       throw new MemoFailure("retry");

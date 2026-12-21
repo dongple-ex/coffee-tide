@@ -32,6 +32,15 @@ function session() {
 }
 
 describe("Drive 개인 메모 편집", () => {
+  it("다시 열 때 미저장 복구 출처만 유지하고 저장된 본문이 일치하면 연결을 해제한다", async () => {
+    const { memo, run, latest } = session();
+    const recovered = [{ id: randomUUID(), updatedAt: Date.now() }];
+    const first = await run({ memo: { ...memo, recovered } }, "resume");
+    expect(first.memo?.recovered).toEqual(recovered);
+    latest.text = memo.draft;
+    expect((await run(first, "open")).memo?.recovered).toBeUndefined();
+  });
+
   it("다른 창이 먼저 저장하면 내 초안과 최신본을 비교하고 자동 저장하지 않는다", async () => {
     const { run, memo, latest, api } = session();
     const result = await run({ memo }, "save");

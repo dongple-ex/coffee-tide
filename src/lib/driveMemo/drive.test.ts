@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { digest, MemoError } from "./common";
 import { MemoDrive } from "./drive";
+import { serializeProfile } from "./profile";
 
 const token = randomUUID();
 const owner = randomUUID();
@@ -108,6 +109,39 @@ async function saved() {
 }
 
 describe("MemoDrive", () => {
+  it("프로필은 전용 폴더에 JSON으로 쓰고 메모와 파일·폴더 서명을 공유하지 않는다", async () => {
+    const { drive, items, calls, reads } = mockDrive();
+    const profile = new MemoDrive(token, owner, undefined, "profile");
+    const content = serializeProfile({ displayName: "시범", role: "", bio: "🌊", customInstructions: "" });
+    expect(await profile.pendingFolder()).toBeNull();
+    expect(calls[0].url.searchParams.get("q")).toContain("CoffeeTide · 개인 프로필");
+    await profile.ensureFolder(folder);
+    expect(items.get(folder)?.name).toBe("CoffeeTide · 개인 프로필");
+    const version = await profile.write(folder, file, content);
+    expect(items.get(file)).toMatchObject({
+      name: "profile-file-id.json", mimeType: "application/json", appProperties: { ctMemo: expect.any(String) },
+    });
+    const upload = calls.find(call => call.url.pathname.startsWith("/upload/"));
+    expect(upload?.init.body).toContain("Content-Type: application/json; charset=UTF-8\r\n\r\n" + content);
+    expect(await profile.readCommitted(folder, file, version)).toEqual({ text: content, version });
+    const count = reads().length;
+    await expect(drive.read(folder, file)).rejects.toMatchObject({ code: "permission", detail: "signature" });
+    await expect(new MemoDrive(token, randomUUID(), undefined, "profile").read(folder, file))
+      .rejects.toMatchObject({ code: "permission" });
+    await expect(profile.pendingLocation(false, true)).rejects.toMatchObject({ code: "conflict" });
+    items.get(file)!.mimeType = "text/plain";
+    await expect(profile.read(folder, file)).rejects.toMatchObject({ code: "permission" });
+    expect(reads()).toHaveLength(count);
+  });
+
+  it("기존 메모 폴더를 프로필 폴더로 사용할 수 없다", async () => {
+    const { items } = await saved();
+    const profile = new MemoDrive(token, owner, undefined, "profile");
+    await expect(profile.read(folder, file)).rejects.toMatchObject({ code: "permission", detail: "signature" });
+    expect(items.get(folder)?.name).toBe("CoffeeTide · 개인 메모");
+    expect(items.get(file)).toMatchObject({ name: "memo-file-id.txt", mimeType: "text/plain" });
+  });
+
   it("저장 후 Drive 버전만 증가한 경우 동일한 서명과 본문을 다시 확인한다", async () => {
     const { drive, items, contents } = await saved();
     const memo = items.get(file)!;

@@ -1,0 +1,81 @@
+.fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: 18px;
+  margin: 18px 0;
+}
+
+.wide,
+.hint {
+  grid-column: 1 / -1;
+}
+
+.caption,
+.fields dt {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px;
+  margin-bottom: 6px;
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.caption span,
+.hint {
+  color: var(--muted);
+  font-size: 0.82rem;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+.fields :is(input, textarea, dd) {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--text) 20%, var(--border));
+  border-radius: calc(var(--radius) * 0.75);
+  background: color-mix(in srgb, var(--text) 3%, var(--card));
+  color: var(--text);
+  font-size: 1rem;
+  line-height: 1.5;
+  caret-color: var(--accent);
+}
+
+.fields textarea {
+  resize: vertical;
+}
+
+.fields dd {
+  border-color: transparent;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 16rem;
+  overflow: auto;
+}
+
+.fields :is(input, textarea)::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+
+.fields :is(input, textarea):focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 3px;
+}
+
+.fields :is(input, textarea):disabled {
+  opacity: 0.75;
+  cursor: wait;
+}
+
+.fields [aria-invalid="true"] {
+  border-color: var(--alert);
+}
+
+.caption .invalid,
+.invalid {
+  color: var(--alert);
+}

@@ -6,6 +6,7 @@ import { GET as callback } from "@/app/api/auth/google/callback/route";
 import { GET as googleSignIn } from "@/app/api/auth/google/signin/route";
 import { POST as connect } from "@/app/api/drive-memo/connect/route";
 import { POST as disconnect } from "@/app/api/drive-memo/disconnect/route";
+import { POST as draftKey } from "@/app/api/drive-memo/draft-key/route";
 import { GET as status } from "@/app/api/drive-memo/status/route";
 import { GET as read, PUT as save } from "@/app/api/drive-memo/route";
 import { OAUTH_STATE_COOKIE } from "@/lib/auth/cookieNames";
@@ -122,8 +123,10 @@ function start(from = origin) {
   return connect(new NextRequest(origin + "/api/drive-memo/connect", { method: "POST", headers: { origin: from } }));
 }
 
-async function authorize() {
-  const res = await start();
+async function authorize(profile = false) {
+  const res = profile ? await connect(new NextRequest(origin + "/api/drive-memo/connect", {
+    method: "POST", headers: { origin }, body: new URLSearchParams({ section: "profile" }),
+  })) : await start();
   expect(res.status).toBe(303);
   const url = new URL(res.headers.get("location")!);
   expect(url.origin + url.pathname).toBe("https://accounts.google.com/o/oauth2/v2/auth");
@@ -324,6 +327,43 @@ async function holdExchange({ token, finish }: Awaited<ReturnType<typeof authori
 }
 
 describe("개인 메모 연결 격리", () => {
+  it("인증 상태에 기록한 프로필 화면으로만 동의와 취소 후 복귀한다", async () => {
+    const denied = await (await authorize(true)).finish({ error: "access_denied" });
+    expect(denied.headers.get("location")).toBe(origin + "/drive-memo/profile?error=denied");
+    const ok = await (await authorize(true)).finish();
+    expect(ok.headers.get("location")).toBe(origin + "/drive-memo/profile");
+  });
+
+  it("기기 복구는 소유자와 현재 연결을 검사하고 같은 계정의 같은 종류에서만 재개한다", async () => {
+    const request = (owner: string, connection: string, kind: string, from = origin) =>
+      draftKey(new NextRequest(origin + "/api/drive-memo/draft-key", {
+        method: "POST", headers: { origin: from, "Content-Type": "application/json", "X-CoffeeTide-Memo": "1" },
+        body: JSON.stringify({ owner, connection, kind }),
+      }));
+    expectMemoRedirect(await (await authorize()).finish());
+    const { owner, connection } = await currentStatus();
+    const memo = await request(owner, connection, "memo");
+    expect(memo.status).toBe(200);
+    expect(memo.headers.get("cache-control")).toContain("no-store");
+    const { secret } = await memo.json();
+    expect(typeof secret).toBe("string");
+    expect((await (await request(owner, connection, "profile")).json()).secret === secret).toBe(false);
+    for (const response of [
+      await request(owner, connection, "memo", "https://other.invalid"),
+      await request(randomUUID(), connection, "memo"),
+      await request(owner, randomUUID(), "memo"),
+      await request(owner, connection, "other"),
+    ]) {
+      expect(response.ok).toBe(false);
+      expect("secret" in await response.json()).toBe(false);
+    }
+    await pause({ owner, connection });
+    expect((await request(owner, connection, "memo")).status).toBe(401);
+    expectMemoRedirect(await (await authorize()).finish());
+    const fresh = await currentStatus();
+    expect((await request(owner, connection, "memo")).status).toBe(401);
+    expect((await (await request(owner, fresh.connection, "memo")).json()).secret === secret).toBe(true);
+  });
   it("현재 로그인한 사용자가 아닌 다른 계정의 초안에서 보낸 연결 폼을 거부한다", async () => {
     const req = new NextRequest(origin + "/api/drive-memo/connect", {
       method: "POST", headers: { origin }, body: new URLSearchParams({ owner: randomUUID() }),
