@@ -48,7 +48,7 @@ function binding(ctx: MemoContext, grant: Grant) {
 
 async function readConfirmed(ctx: MemoContext, grant: Grant, drive: MemoDrive, state: State) {
   const { head, version } = state;
-  const text = head ? (await drive.read(head.folder, head.id, head.version)).text : "";
+  const text = head ? (await drive.readCommitted(head.folder, head.id, head.version)).text : "";
   if (grant.expires <= Date.now() || await ctx.store.get(grantKey(ctx)) !== grant.raw) {
     throw new MemoError("expired");
   }
@@ -121,7 +121,7 @@ export async function saveMemo(ctx: MemoContext, input: unknown) {
     }
     const { folder, id, recovered } = await reserve(ctx, drive, state, ticket.operation, text);
     if (state.head) {
-      await drive.read(folder, state.head.id, state.head.version);
+      await drive.readCommitted(folder, state.head.id, state.head.version);
     } else if (!recovered) {
       await drive.ensureFolder(folder);
     }

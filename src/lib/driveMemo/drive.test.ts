@@ -108,6 +108,22 @@ async function saved() {
 }
 
 describe("MemoDrive", () => {
+  it("저장 후 Drive 버전만 증가한 경우 동일한 서명과 본문을 다시 확인한다", async () => {
+    const { drive, items, contents } = await saved();
+    const memo = items.get(file)!;
+    memo.version = "4";
+    await expect(drive.read(folder, file, "2")).rejects.toMatchObject({ code: "conflict" });
+    expect(await drive.readCommitted(folder, file, "2")).toEqual({ text, version: "4" });
+    await expect(drive.readCommitted(folder, file, "5")).rejects.toMatchObject({ code: "conflict" });
+    memo.sha256Checksum = digest("외부 수정");
+    await expect(drive.readCommitted(folder, file, "2")).rejects.toMatchObject({ code: "conflict" });
+    memo.sha256Checksum = digest(text);
+    contents.set(file, text.replace("개인", "변경"));
+    await expect(drive.readCommitted(folder, file, "2")).rejects.toMatchObject({ code: "conflict" });
+    memo.shared = true;
+    await expect(drive.readCommitted(folder, file, "2")).rejects.toMatchObject({ code: "permission" });
+  });
+
   it("이동 응답보다 최신 버전은 재검증하고 중단된 첫 파일 한 개만 복구한다", async () => {
     const { drive, mode, items, contents } = mockDrive();
     await drive.ensureFolder(folder);

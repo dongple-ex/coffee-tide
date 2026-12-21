@@ -58,6 +58,12 @@ async function driveError(response: Response): Promise<MemoError> {
   return new MemoError(status >= 500 || status === 408 ? "retry" : "unavailable");
 }
 
+class AdvancedVersion extends MemoError {
+  constructor(readonly version: string) {
+    super("conflict");
+  }
+}
+
 export class MemoDrive {
   private identity?: { permissionId: string; root: string; implicitRoot: boolean };
 
@@ -291,8 +297,24 @@ export class MemoDrive {
     checkId(id);
     await this.folder(folder);
     const item = await this.memo(folder, id);
-    if (version !== undefined && item.version !== version) { throw new MemoError("conflict"); }
+    if (version !== undefined && item.version !== version) {
+      if (/^\d+$/.test(version) && BigInt(item.version) > BigInt(version)) {
+        throw new AdvancedVersion(item.version);
+      }
+      throw new MemoError("conflict");
+    }
     return this.download(item);
+  }
+
+  async readCommitted(folder: string, id: string, version: string) {
+    try {
+      return await this.read(folder, id, version);
+    } catch (error) {
+      if (!(error instanceof AdvancedVersion)) {
+        throw error;
+      }
+      return this.read(folder, id, error.version);
+    }
   }
 
   async write(folder: string, id: string, text: string): Promise<string> {
