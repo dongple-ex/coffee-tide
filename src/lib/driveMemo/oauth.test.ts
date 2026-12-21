@@ -142,6 +142,7 @@ describe("개인 Drive 동의", () => {
     expect(Object.fromEntries(params)).toMatchObject({
       client_id: client, redirect_uri: callbackUrl, response_type: "code", scope: scopes,
       include_granted_scopes: "false", access_type: "online", code_challenge_method: "S256",
+      login_hint: subject, prompt: "consent",
     });
     expect(params.get("state")).toMatch(/^memo\.[\w-]{43}$/);
     expect(params.get("nonce")).toMatch(/^[\w-]{43}$/);
