@@ -80,7 +80,79 @@ describe("PersonalizedAnswer", () => {
     }
   });
 
+  it.each(["[찻잔을 내려놓으며]", "*찻잔을 내려놓으며*", "(*찻잔을 내려놓으며*)", "(찻잔을 내려놓으며)"])(
+    "%s 지문을 한 번만 표시하고 일반 문장에만 순번을 매긴다", action => {
+      const text = action + "\r\n\r\n달빛차는 은은해요. 별빛차는 상큼해요.";
+      const { html, renderOriginal } = render(text, { key: "format", value: "table" });
+      expect(renderOriginal.mock.calls.flat()).toEqual([action, "달빛차는 은은해요.", "별빛차는 상큼해요."]);
+      expect(html.indexOf("찻잔을")).toBeLessThan(html.indexOf("<table"));
+      expect(html.match(/<th scope="row">/g)).toHaveLength(2);
+    }
+  );
+
+  it.each(["[고개를 끄덕인다. 미소를 짓는다.]", "*고개를 끄덕인다. 미소를 짓는다.*"])(
+    "같은 줄의 도입 지문 %s 안에서 문장을 자르지 않는다", action => {
+      const text = action + " 달빛차는 은은해요. 별빛차는 상큼해요.";
+      const { html, renderOriginal } = render(text, { key: "format", value: "table" });
+      expect(renderOriginal.mock.calls.flat()).toEqual([action, "달빛차는 은은해요.", "별빛차는 상큼해요."]);
+      expect(html.match(/<th scope="row">/g)).toHaveLength(2);
+    }
+  );
+
+  it("문장 안의 대괄호와 강조를 지우거나 순서를 바꾸지 않는다", () => {
+    const { html } = render("오늘은 [달빛차]가 좋아요.\n내일은 **별빛차**가 좋아요.", { key: "format", value: "table" });
+    expect(html.match(/<th scope="row">/g)).toHaveLength(2);
+    expect(html).toMatch(/<td>.*오늘은 \[달빛차\]가 좋아요\..*<\/td>.*<td>.*<strong>별빛차<\/strong>/);
+  });
+
+  it("중간 지문과 끝 지문은 원래 위치에 남기고 문장만 센다", () => {
+    const text = "첫 차예요.\n[미소를 지으며]\n둘째 차예요.\n*손을 흔들며*";
+    const { html, renderOriginal } = render(text, { key: "format", value: "table" });
+    expect(renderOriginal.mock.calls.flat()).toEqual(text.split("\n"));
+    expect(html.match(/<th scope="row">/g)).toHaveLength(2);
+    expect(html).toContain('<th scope="row">2</th>');
+    expect(html).toMatch(/첫 차예요.*미소를 지으며.*둘째 차예요.*손을 흔들며/);
+  });
+
   it.each([
+    "오늘은 [달빛차]가 좋아요. 별빛차도 있어요.",
+    "오늘은 **달빛차**가 좋아요. 별빛차도 있어요.",
+    "오늘은 달빛차가 좋아요. 별빛차도 있어요.  ",
+    "(따뜻한) 달빛차가 좋아요. 별빛차도 있어요.",
+    "오늘 [한 잔 어때요. 달빛차]가 좋아요. 별빛차도 있어요.",
+  ])("지문 다음의 두 문장에 빈 행을 추가하거나 문장 안의 서식을 자르지 않는다 (%#)", body => {
+    const { html } = render("[찻잔을 내려놓으며]\n" + body, { key: "format", value: "table" });
+    expect(html.match(/<th scope="row">/g)).toHaveLength(2);
+    expect(html).toContain("별빛차도 있어요.");
+  });
+
+  it("간결한 표에서도 첫 본문까지 보이고 나머지만 접는다", () => {
+    const { html } = render("[찻잔을 내려놓으며]\n첫 차예요. 둘째 차예요.",
+      { key: "format", value: "table" }, { key: "length", value: "brief" });
+    expect(html).toMatch(/찻잔을.*첫 차예요.*<details>.*둘째 차예요/);
+    expect(html).toContain("세부 내용 1개");
+  });
+
+  it("지문만 있으면 빈 표를 만들지 않는다", () => {
+    const { html } = render("[조용히 웃으며]", { key: "format", value: "table" });
+    expect(html).toContain("[조용히 웃으며]");
+    expect(html).not.toContain("<table");
+  });
+
+  it.each(["bullets", "paragraph", undefined])("표 설정이 아니면 대괄호가 있는 답변을 그대로 둔다 (%s)", format => {
+    const text = "[미소를 지으며]\n두 잔을 준비했어요.";
+    const { renderOriginal } = render(text, format ? { key: "format", value: format } : { key: "length", value: "brief" });
+    expect(renderOriginal).toHaveBeenCalledExactlyOnceWith(text);
+  });
+
+  it.each([
+    "[미소를 지으며]\n[자세히 보기](https://example.test/)",
+    "![찻잔](cup.png)\n오늘의 차",
+    "[자료][id]\n[id]: https://example.test/",
+    "메모\n[^1]: 출처",
+    "할 일\n- [ ] 준비\n- [x] 정리",
+    "[[노트]]\n내용",
+    "[잘린 지문\n뒤에 오는 문장",
     "실행 내용\n```js\nconst answer = 42;\n```",
     "관련 링크\n[자료](https://example.test/page)",
     "## 보고서\n\n출처 [첨부](https://example.test/)",
