@@ -156,6 +156,8 @@ import { archiveCanvasDocument } from "@/lib/knowledge/archiveClient";
 import type { KnowledgeArchiveDocument } from "@/lib/knowledge/archive";
 import { generateId } from "@/lib/ids";
 import { loadYouTubeContinuitySession, clearYouTubeContinuitySession, computeUserScope } from "@/lib/youtube/continuity";
+import { isSubscriptionBundle } from "@/lib/youtube/subscriptionBundle";
+import { saveSubscriptions, subscriptionStorageKey } from "@/lib/youtube/subscriptionStorage";
 import type { CustomSitePreview } from "@/lib/news/types";
 import { CommuteConfig, CommuteStop, CommuteTimetable } from "@/lib/types/commute";
 import { AppShortcut } from "@/lib/types/appShortcut";
@@ -413,6 +415,9 @@ export default function Home() {
   const [serverMails, setServerMails] = useState<UnifiedData[]>([]);
   const [mailLoaded, setMailLoaded] = useState(false);
   const [connections, setConnections] = useState<ConnectionState | null>(null);
+  const youtubeSubscriptionKey = connections?.google
+    ? subscriptionStorageKey(userScope, connections.googleEmail)
+    : undefined;
   const [errors, setErrors] = useState<MailsResponse["errors"]>();
   const [aiError, setAiError] = useState(false);
   // 원칙 4(부분 실패 허용): 수집 API 실패·세션 만료는 화면을 막지 않고 배너로 안내
@@ -1960,7 +1965,8 @@ export default function Home() {
   }, []);
 
   const readStage2LocalValues = useCallback(() => {
-    const youtubeBundles = loadLS<YouTubeBundle[]>(LS_YOUTUBE_BUNDLES, DEFAULT_YOUTUBE_BUNDLES);
+    const youtubeBundles = loadLS<YouTubeBundle[]>(LS_YOUTUBE_BUNDLES, DEFAULT_YOUTUBE_BUNDLES)
+      .filter((bundle) => !isSubscriptionBundle(bundle));
     const savedThreads = loadLS<string[] | null>(LS_THREADS_CHANNELS, null);
     const threadsChannels =
       savedThreads !== null ? normalizeThreadsChannels(savedThreads) : ["zuck", "openai"];
@@ -2118,7 +2124,7 @@ export default function Home() {
           ? cloudState.settings.briefTime.value
           : snapshot.briefTime;
       const nextYoutubeBundles = Array.isArray(cloudState.settings?.youtubeBundles?.value)
-        ? cloudState.settings.youtubeBundles.value
+        ? cloudState.settings.youtubeBundles.value.filter((bundle) => !isSubscriptionBundle(bundle))
         : localStage2.youtubeBundles;
       const nextThreadsChannels = Array.isArray(cloudState.settings?.threadsChannels?.value)
         ? normalizeThreadsChannels(cloudState.settings.threadsChannels.value)
@@ -3528,6 +3534,10 @@ export default function Home() {
       showToast("연결 해제 결과를 확인하지 못했습니다. 네트워크를 확인하고 다시 시도해 주세요.");
       return;
     }
+    if (route === "google/signin") {
+      if (youtubeSubscriptionKey) saveSubscriptions(youtubeSubscriptionKey, null);
+      setConnections((current) => current ? { ...current, google: false, googleEmail: undefined } : current);
+    }
     mailChangeRef.current++;
     showToast("연결을 풀어뒀어요. 언제든 다시 부르세요.");
     void fetchMails(true);
@@ -4176,7 +4186,12 @@ export default function Home() {
             )}
             {activeWidget === "youtube" && (
               <div className={styles.widgetPanel}>
-                <YouTubeBundleWidget onNotify={notifyFromWidget} userScope={userScope} />
+                <YouTubeBundleWidget
+                  key={youtubeSubscriptionKey ?? userScope ?? "guest"}
+                  onNotify={notifyFromWidget}
+                  userScope={userScope}
+                  subscriptionKey={youtubeSubscriptionKey}
+                />
               </div>
             )}
             {activeWidget === "social" && (
@@ -4758,6 +4773,7 @@ export default function Home() {
             setPhase("landing");
           }}
           accountEmail={authUserEmail}
+          youtubeSubscriptionKey={youtubeSubscriptionKey}
           theme={theme}
           onChangeTheme={(nextTheme) => {
             setTheme(nextTheme);

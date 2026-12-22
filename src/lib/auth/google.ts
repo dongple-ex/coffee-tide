@@ -1,4 +1,4 @@
-// Google OAuth (Gmail 읽기·Calendar 일정 쓰기·Drive 앱 파일) — doc/01-as-built-reference.md §2.
+// Google OAuth (Gmail 읽기·Calendar 일정 쓰기·Drive 앱 파일·YouTube 구독 읽기) — doc/01-as-built-reference.md §2.
 // access_type=offline + prompt=consent 로 refresh token 확보.
 
 import { getGoogleIntegrationCallbackUrl } from "./siteOrigin";
@@ -10,6 +10,7 @@ export const GOOGLE_SCOPES = [
   "https://www.googleapis.com/auth/calendar.events",
   "https://www.googleapis.com/auth/drive.metadata.readonly",
   "https://www.googleapis.com/auth/drive.file",
+  "https://www.googleapis.com/auth/youtube.readonly",
 ];
 
 const CLIENT_ID = () => process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID || "";

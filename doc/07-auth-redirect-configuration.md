@@ -49,8 +49,17 @@ http://localhost:3000/api/auth/google/callback
 ```
 
 - 첫 번째 URI는 CoffeeTide 계정 로그인을 Supabase가 완료하는 주소입니다.
-- 두 번째와 세 번째 URI는 Gmail·Calendar·Drive 권한 연동을 CoffeeTide가 완료하는 주소입니다.
+- 두 번째와 세 번째 URI는 Gmail·Calendar·Drive·YouTube 권한 연동을 CoffeeTide가 완료하는 주소입니다.
 - 프로토콜, 호스트, 포트, 경로, 후행 슬래시가 등록값과 정확히 일치해야 합니다.
+
+### YouTube 구독 동기화
+
+1. CoffeeTide 통합 OAuth 웹 클라이언트가 등록된 Google Cloud 프로젝트에서 YouTube Data API v3를 사용 설정합니다.
+2. Google Auth Platform의 데이터 액세스에 `https://www.googleapis.com/auth/youtube.readonly`를 추가합니다. 테스트 상태라면 연동할 Google 계정을 테스트 사용자에 포함합니다.
+3. **휴식·도구 → 유튜브 번들**에서 Google을 연동합니다. 기존 연결에 YouTube 권한이 없으면 **Google 다시 연동**을 눌러 동의합니다.
+4. **구독 동기화**를 누르면 해당 계정의 구독 중 관련도 상위 8개가 **내 구독 채널**에 표시됩니다. 위젯을 열 때와 열어 둔 동안에는 마지막 성공 시점에서 30분이 지나면 다시 확인합니다.
+
+가져온 채널은 CoffeeTide 로그인 계정과 연동한 Google 계정별로 현재 브라우저에 저장됩니다. 샘플 모드에서는 실데이터 동기화가 비활성화됩니다.
 
 ## 4. Microsoft Entra ID (Outlook 사용 시)
 

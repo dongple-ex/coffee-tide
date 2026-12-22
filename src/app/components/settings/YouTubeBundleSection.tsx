@@ -10,18 +10,23 @@ import {
   YOUTUBE_BUNDLES_CHANGED_EVENT,
 } from "@/lib/localStore";
 import { normalizeYouTubeChannelUrl } from "@/lib/youtube/url";
+import { isSubscriptionBundle } from "@/lib/youtube/subscriptionBundle";
+import { readSubscriptions, saveSubscriptions, YOUTUBE_SUBSCRIPTIONS_CHANGED_EVENT } from "@/lib/youtube/subscriptionStorage";
 import styles from "../../page.module.css";
 
 interface Props {
   onNotify: (message: string) => void;
+  subscriptionKey?: string;
 }
 
-export function YouTubeBundleSection({ onNotify }: Props) {
+export function YouTubeBundleSection({ onNotify, subscriptionKey }: Props) {
   const [bundles, setBundles] = useState<YouTubeBundle[]>(() => {
-    const saved = loadLS<YouTubeBundle[]>(LS_YOUTUBE_BUNDLES, []);
+    const saved = loadLS<YouTubeBundle[]>(LS_YOUTUBE_BUNDLES, []).filter((bundle) => !isSubscriptionBundle(bundle));
     if (saved && saved.length > 0) return saved;
     return DEFAULT_YOUTUBE_BUNDLES;
   });
+  const [subscriptionBundle, setSubscriptionBundle] = useState(() => readSubscriptions(subscriptionKey)?.bundle);
+  const visibleBundles = subscriptionBundle ? [...bundles, subscriptionBundle] : bundles;
 
   // 새 번들 생성 상태
   const [newBundleName, setNewBundleName] = useState("");
@@ -36,7 +41,7 @@ export function YouTubeBundleSection({ onNotify }: Props) {
     const handleSync = (event: Event) => {
       const detail = (event as CustomEvent<{ source?: string }>).detail;
       if (detail?.source !== "cloud") return;
-      const next = loadLS<YouTubeBundle[]>(LS_YOUTUBE_BUNDLES, DEFAULT_YOUTUBE_BUNDLES);
+      const next = loadLS<YouTubeBundle[]>(LS_YOUTUBE_BUNDLES, DEFAULT_YOUTUBE_BUNDLES).filter((bundle) => !isSubscriptionBundle(bundle));
       setBundles(next);
       setTargetBundleId((prev) =>
         next.some((bundle) => bundle.id === prev) ? prev : next[0]?.id || ""
@@ -45,6 +50,19 @@ export function YouTubeBundleSection({ onNotify }: Props) {
     window.addEventListener(YOUTUBE_BUNDLES_CHANGED_EVENT, handleSync);
     return () => window.removeEventListener(YOUTUBE_BUNDLES_CHANGED_EVENT, handleSync);
   }, []);
+
+  useEffect(() => {
+    const update = () => setSubscriptionBundle(readSubscriptions(subscriptionKey)?.bundle);
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === subscriptionKey || event.key === null) update();
+    };
+    window.addEventListener(YOUTUBE_SUBSCRIPTIONS_CHANGED_EVENT, update);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener(YOUTUBE_SUBSCRIPTIONS_CHANGED_EVENT, update);
+      window.removeEventListener("storage", onStorage);
+    };
+  }, [subscriptionKey]);
 
   const persistBundles = (next: YouTubeBundle[]) => {
     setBundles(next);
@@ -57,6 +75,16 @@ export function YouTubeBundleSection({ onNotify }: Props) {
 
   // 번들 ON/OFF 토글
   const toggleBundle = (id: string) => {
+    if (subscriptionKey && isSubscriptionBundle({ id })) {
+      const saved = readSubscriptions(subscriptionKey);
+      if (!saved?.bundle) return;
+      if (!saveSubscriptions(subscriptionKey, { ...saved, bundle: { ...saved.bundle, enabled: !saved.bundle.enabled } })) {
+        onNotify("유튜브 번들 설정을 브라우저에 저장하지 못했습니다.");
+        return;
+      }
+      onNotify("유튜브 번들 활성 상태가 변경되었습니다.");
+      return;
+    }
     const next = bundles.map((b) => (b.id === id ? { ...b, enabled: !b.enabled } : b));
     persistBundles(next);
     onNotify("유튜브 번들 활성 상태가 변경되었습니다.");
@@ -116,6 +144,10 @@ export function YouTubeBundleSection({ onNotify }: Props) {
       return;
     }
     const targetBundle = bundles.find((bundle) => bundle.id === targetBundleId);
+    if (targetBundle && isSubscriptionBundle(targetBundle)) {
+      onNotify("내 구독 채널 번들은 Google 구독에서 자동으로 채워집니다. 다른 번들을 선택해 주세요.");
+      return;
+    }
     if (targetBundle && targetBundle.channels.length >= 8) {
       onNotify("번들당 채널은 최대 8개까지 등록할 수 있습니다.");
       return;
@@ -162,7 +194,7 @@ export function YouTubeBundleSection({ onNotify }: Props) {
     <section className={styles.card} style={{ border: "none", padding: "10px 0" }}>
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
         <div className={styles.cardTitle} style={{ margin: 0 }}>
-          유튜브 스마트 번들 & 채널 관리 <small>{bundles.filter((b) => b.enabled).length}개 활성</small>
+          유튜브 스마트 번들 & 채널 관리 <small>{visibleBundles.filter((b) => b.enabled).length}개 활성</small>
         </div>
         <button
           type="button"
@@ -183,11 +215,12 @@ export function YouTubeBundleSection({ onNotify }: Props) {
 
       <p className={styles.connNote}>
         원하는 주제별 채널 묶음(번들)을 개수 제한 없이 만들고 관리할 수 있습니다. 휴식·도구의 <b>유튜브 번들</b>에서 모아보고 AI 브리핑을 받으세요.
+        Google을 연동하면 구독 중인 YouTube 채널이 <b>내 구독 채널</b> 번들로 자동 추가됩니다(관련도 상위 8개). 이 번들은 끄기만 할 수 있고, Google 연동을 해제하면 사라집니다.
       </p>
 
       {/* 번들 목록 및 ON/OFF 토글 */}
       <div className={styles.list} style={{ marginTop: 8 }}>
-        {bundles.map((bundle) => (
+        {visibleBundles.map((bundle) => (
           <div
             key={bundle.id}
             className={styles.ruleRow}
@@ -211,6 +244,9 @@ export function YouTubeBundleSection({ onNotify }: Props) {
                 </span>
               </div>
 
+              {isSubscriptionBundle(bundle) ? (
+                <span style={{ fontSize: "0.75rem", color: "var(--text-dim)" }}>Google 구독 자동 연동</span>
+              ) : (
               <button
                 type="button"
                 onClick={() => handleDeleteBundle(bundle.id, bundle.name)}
@@ -227,6 +263,7 @@ export function YouTubeBundleSection({ onNotify }: Props) {
               >
                 삭제
               </button>
+              )}
             </div>
 
             {/* 포함된 채널 칩들 */}
@@ -251,6 +288,7 @@ export function YouTubeBundleSection({ onNotify }: Props) {
                     }}
                   >
                     {ch.name}
+                    {!isSubscriptionBundle(bundle) && (
                     <button
                       type="button"
                       onClick={() => handleDeleteChannel(bundle.id, idx)}
@@ -265,6 +303,7 @@ export function YouTubeBundleSection({ onNotify }: Props) {
                     >
                       ✕
                     </button>
+                    )}
                   </span>
                 ))
               )}
@@ -317,7 +356,7 @@ export function YouTubeBundleSection({ onNotify }: Props) {
             onChange={(e) => setTargetBundleId(e.target.value)}
             style={{ flex: 1.2 }}
           >
-            {bundles.map((b) => (
+            {bundles.filter((b) => !isSubscriptionBundle(b)).map((b) => (
               <option key={b.id} value={b.id}>
                 {b.icon} {b.name}
               </option>

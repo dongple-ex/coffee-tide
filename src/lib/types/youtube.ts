@@ -62,6 +62,17 @@ export interface YouTubeBundleApiResponse {
   partial?: boolean;
 }
 
+export type YouTubeSubscriptionsStatus = "ok" | "not_connected" | "reconnect_required";
+
+export interface YouTubeSubscriptionsApiResponse {
+  success: boolean;
+  status?: YouTubeSubscriptionsStatus;
+  channels: YouTubeChannelSource[];
+  total?: number;          // Google 계정의 전체 구독 채널 수
+  reason?: string;
+  reconnectRequired?: boolean;
+}
+
 export type YouTubeContinuityOwner = "contextual" | "bundle";
 
 export interface YouTubeContinuitySessionV1 {
