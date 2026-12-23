@@ -78,7 +78,7 @@ export function YouTubeBundleWidget({ onNotify, userScope, subscriptionKey, subs
   const isSubscriptionView = Boolean(subscriptionView);
   const subscriptionBundle = subscriptions?.bundle;
   const channels = subscriptions?.channels ?? subscriptionBundle?.channels;
-  const selected = channelId ? channels?.find((channel) => channel.id === channelId) : undefined;
+  const selected = subscriptionView && channelId ? channels?.find((channel) => channel.id === channelId) : undefined;
   const subscriptionFeed = useMemo(() => {
     if (!subscriptionBundle || !selected) {
       return subscriptionBundle;
@@ -245,6 +245,17 @@ export function YouTubeBundleWidget({ onNotify, userScope, subscriptionKey, subs
     window.requestAnimationFrame(() => tabRefs.current.get(nextId)?.focus());
   };
 
+  const selectSubscription = (id: string) => {
+    if (id === (selected?.id ?? "")) {
+      return;
+    }
+    setChannelId(id);
+    setSelectedChannel("all");
+    setVideos([]);
+    setBriefing(null);
+    setErrorMessage("");
+  };
+  const filterChannels = subscriptionView ? subscriptionBundle?.channels : currentBundle?.channels;
   const selectedChannelExists = currentBundle?.channels.some((channel) => channel.id === selectedChannel);
   const displayedVideos = videos.filter((video) => {
     if (!selectedChannelExists) return true;
@@ -304,13 +315,7 @@ export function YouTubeBundleWidget({ onNotify, userScope, subscriptionKey, subs
               aria-label="구독 채널 선택"
               className={styles.subscriptionSelect}
               value={selected?.id ?? ""}
-              onChange={(event) => {
-                setChannelId(event.target.value);
-                setSelectedChannel("all");
-                setVideos([]);
-                setBriefing(null);
-                setErrorMessage("");
-              }}
+              onChange={(event) => selectSubscription(event.target.value)}
             >
               <option value="">모아보기 · {subscriptionBundle?.channels.length}개 채널 (개별 채널 선택)</option>
               {channels.map((channel) => <option key={channel.id} value={channel.id}>{channel.name}</option>)}
@@ -367,21 +372,21 @@ export function YouTubeBundleWidget({ onNotify, userScope, subscriptionKey, subs
         className={styles.tabPanel}
         aria-label={currentBundle ? `${currentBundle.name} 영상` : "유튜브 번들 영상"}
       >
-      {currentBundle && !selected && currentBundle.channels.length > 0 && (
+      {currentBundle && filterChannels && filterChannels.length > 0 && (
         <div className={styles.channelFilters} aria-label="채널 필터">
           <button
             type="button"
-            className={`${styles.channelChip} ${!selectedChannelExists ? styles.channelChipActive : ""}`}
-            onClick={() => setSelectedChannel("all")}
+            className={`${styles.channelChip} ${!selected && !selectedChannelExists ? styles.channelChipActive : ""}`}
+            onClick={() => subscriptionView ? selectSubscription("") : setSelectedChannel("all")}
           >
-            전체 보기 ({videos.length})
+            {selected ? "모아보기" : `전체 보기 (${videos.length})`}
           </button>
-          {currentBundle.channels.map((channel) => (
+          {filterChannels.map((channel) => (
             <button
               key={channel.id}
               type="button"
-              className={`${styles.channelChip} ${selectedChannel === channel.id ? styles.channelChipActive : ""}`}
-              onClick={() => setSelectedChannel(channel.id)}
+              className={`${styles.channelChip} ${(selected?.id ?? selectedChannel) === channel.id ? styles.channelChipActive : ""}`}
+              onClick={() => subscriptionView ? selectSubscription(channel.id) : setSelectedChannel(channel.id)}
             >
               {channel.name}
             </button>
@@ -405,7 +410,7 @@ export function YouTubeBundleWidget({ onNotify, userScope, subscriptionKey, subs
 
       {currentBundle && errorMessage && <div className={styles.errorHint} role="status">{errorMessage}</div>}
 
-      {!currentBundle ? null : loading && videos.length === 0 ? (
+      {!currentBundle || (errorMessage && !videos.length) ? null : loading && videos.length === 0 ? (
         <div className={styles.loadingHint}>{currentBundle?.name} 채널의 최신 영상을 모으는 중입니다...</div>
       ) : displayedVideos.length === 0 ? (
         <div className={styles.loadingHint}>표시할 영상이 없습니다.</div>
