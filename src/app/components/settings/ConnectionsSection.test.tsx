@@ -13,13 +13,15 @@ const DISCONNECTED = {
   llm: false,
 } as ConnectionState;
 
-function render(connections: ConnectionState | null, outlookError?: string) {
+function render(connections: ConnectionState | null, outlookError?: string, youtubeSyncEnabled = false) {
   return renderToStaticMarkup(
     <ConnectionsSection
       connections={connections}
       errors={outlookError ? { outlook: outlookError } : undefined}
       driveBackupEnabled={false}
       onChangeDriveBackupEnabled={() => undefined}
+      youtubeSyncEnabled={youtubeSyncEnabled}
+      onChangeYoutubeSyncEnabled={() => undefined}
       sparkEnabled={false}
       onChangeSparkEnabled={() => undefined}
       fsaSupported={false}
@@ -51,6 +53,11 @@ it("샘플 모드를 두 메일 카드에 전달한다", () => {
   const html = render({ ...DISCONNECTED, mock: true, naver: true, kakao: true });
 
   expect(html.match(/샘플 데이터/g)).toHaveLength(2);
+});
+
+it("shows the YouTube sync preference before and after linking Google", () => {
+  expect(render(DISCONNECTED)).toMatch(/YouTube 구독 채널 자동 동기화[^]*?<input type="checkbox"\s*\/>/);
+  expect(render({ ...DISCONNECTED, google: true }, undefined, true)).toMatch(/YouTube 구독 채널 자동 동기화[^]*?<input type="checkbox" checked=""/);
 });
 
 describe("ConnectionsSection — Outlook card", () => {

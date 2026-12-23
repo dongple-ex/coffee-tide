@@ -1,25 +1,20 @@
 "use client";
 
 import Image from "next/image";
-import React, { useCallback, useEffect, useId, useRef, useState } from "react";
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type {
   YouTubeBundle,
   YouTubeVideo,
   YouTubeBundleApiResponse,
-  YouTubeSubscriptionsApiResponse,
 } from "@/lib/types/youtube";
 import { DEFAULT_YOUTUBE_BUNDLES } from "@/lib/youtube/presets";
 import {
   isSubscriptionBundle,
-  mergeSubscriptionBundle,
   removeSubscriptionBundle,
-  shouldSyncSubscriptions,
   YOUTUBE_SUBSCRIPTION_BUNDLE_NAME,
-  YOUTUBE_SUBSCRIPTION_SYNC_INTERVAL_MS,
 } from "@/lib/youtube/subscriptionBundle";
 import {
   readSubscriptions,
-  saveSubscriptions,
   YOUTUBE_SUBSCRIPTIONS_CHANGED_EVENT,
 } from "@/lib/youtube/subscriptionStorage";
 import {
@@ -32,18 +27,20 @@ import {
 import { loadYouTubeContinuitySession } from "@/lib/youtube/continuity";
 import dynamic from "next/dynamic";
 import { UiIcon } from "../UiIcon";
+import type { useYouTubeSubscriptions } from "./useYouTubeSubscriptions";
 
 // 영상 선택 후에만 열리는 대형 플레이어 모달 — 초기 번들에서 제외
 const SmartPlayerModal = dynamic(() => import("./SmartPlayerModal").then((m) => m.SmartPlayerModal), { ssr: false });
 import styles from "./youTubeBundleWidget.module.css";
 
 interface YouTubeBundleWidgetProps {
+  subscriptionView?: ReturnType<typeof useYouTubeSubscriptions>;
   onNotify?: (msg: string) => void;
   userScope?: string;
   subscriptionKey?: string;
 }
 
-export function YouTubeBundleWidget({ onNotify, userScope, subscriptionKey }: YouTubeBundleWidgetProps) {
+export function YouTubeBundleWidget({ onNotify, userScope, subscriptionKey, subscriptionView }: YouTubeBundleWidgetProps) {
   const tabPanelId = useId();
   const [bundles, setBundles] = useState<YouTubeBundle[]>(() =>
     loadLS<YouTubeBundle[]>(LS_YOUTUBE_BUNDLES, DEFAULT_YOUTUBE_BUNDLES).filter((bundle) => !isSubscriptionBundle(bundle))
@@ -52,10 +49,11 @@ export function YouTubeBundleWidget({ onNotify, userScope, subscriptionKey }: Yo
   const [activeBundleId, setActiveBundleId] = useState<string>(() =>
     loadLS<string>(LS_YOUTUBE_ACTIVE_BUNDLE, DEFAULT_YOUTUBE_BUNDLES[0]?.id || "bundle-finance")
   );
+  const [channelId, setChannelId] = useState("");
   const [selectedChannel, setSelectedChannel] = useState("all");
   const [videos, setVideos] = useState<YouTubeVideo[]>([]);
   const [briefing, setBriefing] = useState<{ headline: string; keyPoints: string[] } | null>(null);
-  const [loading, setLoading] = useState(() => bundles.some((bundle) => bundle.enabled));
+  const [loading, setLoading] = useState(() => !subscriptionView && bundles.some((bundle) => bundle.enabled));
   const [errorMessage, setErrorMessage] = useState("");
 
   const [continuitySession] = useState(() => {
@@ -77,21 +75,26 @@ export function YouTubeBundleWidget({ onNotify, userScope, subscriptionKey }: Yo
   const requestSequence = useRef(0);
   const activeRequest = useRef<AbortController | null>(null);
   const tabRefs = useRef(new Map<string, HTMLButtonElement>());
-  const [subscriptionNotice, setSubscriptionNotice] = useState<{ message: string; reconnect: boolean } | null>(() =>
-    subscriptions && !subscriptions.bundle
-      ? { message: "연동된 YouTube 계정에 구독 채널이 없습니다.", reconnect: false }
-      : null
-  );
-  const subscriptionRequest = useRef<AbortController | null>(null);
-  const lastSubscriptionAttempt = useRef(0);
-  const [syncingSubscriptions, setSyncingSubscriptions] = useState(false);
-
+  const isSubscriptionView = Boolean(subscriptionView);
   const subscriptionBundle = subscriptions?.bundle;
+  const channels = subscriptions?.channels ?? subscriptionBundle?.channels;
+  const selected = channelId ? channels?.find((channel) => channel.id === channelId) : undefined;
+  const subscriptionFeed = useMemo(() => {
+    if (!subscriptionBundle || !selected) {
+      return subscriptionBundle;
+    }
+    return { ...subscriptionBundle, name: selected.name, channels: [selected] };
+  }, [selected, subscriptionBundle]);
   const enabledBundles = bundles.filter((bundle) => bundle.enabled);
-  if (subscriptionBundle?.enabled) enabledBundles.push(subscriptionBundle);
-  const currentBundle = enabledBundles.find((bundle) => bundle.id === activeBundleId) || enabledBundles[0];
+  if (subscriptionBundle?.enabled) {
+    enabledBundles.push(subscriptionBundle);
+  }
+  const currentBundle = subscriptionView ? subscriptionFeed : enabledBundles.find((bundle) => bundle.id === activeBundleId) || enabledBundles[0];
 
   useEffect(() => {
+    if (isSubscriptionView) {
+      return;
+    }
     const syncBundles = () => {
       const next = removeSubscriptionBundle(loadLS<YouTubeBundle[]>(LS_YOUTUBE_BUNDLES, DEFAULT_YOUTUBE_BUNDLES)).bundles;
       setBundles(next);
@@ -122,7 +125,7 @@ export function YouTubeBundleWidget({ onNotify, userScope, subscriptionKey }: Yo
       window.removeEventListener(YOUTUBE_BUNDLES_CHANGED_EVENT, syncBundles);
       window.removeEventListener("storage", handleStorage);
     };
-  }, [subscriptionKey]);
+  }, [subscriptionKey, isSubscriptionView]);
 
   const fetchBundleData = useCallback(
     async (bundle: YouTubeBundle, refresh = false) => {
@@ -195,66 +198,10 @@ export function YouTubeBundleWidget({ onNotify, userScope, subscriptionKey }: Yo
     };
   }, [currentBundle, fetchBundleData]);
 
-  const syncSubscriptions = useCallback(async (force = false) => {
-    if (!subscriptionKey || subscriptionRequest.current) return;
-    const saved = readSubscriptions(subscriptionKey);
-    const now = Date.now();
-    if (!shouldSyncSubscriptions(saved, now, force)) return;
-    if (!force && now - lastSubscriptionAttempt.current < YOUTUBE_SUBSCRIPTION_SYNC_INTERVAL_MS) return;
-
-    const controller = new AbortController();
-    subscriptionRequest.current = controller;
-    lastSubscriptionAttempt.current = now;
-    setSyncingSubscriptions(true);
-    try {
-      const response = await fetch("/api/youtube/subscriptions", {
-        signal: controller.signal,
-        headers: { "x-youtube-subscription-account": subscriptionKey },
-      });
-      const data = (await response.json()) as YouTubeSubscriptionsApiResponse;
-      if (controller.signal.aborted) return;
-      if (data.status === "reconnect_required" || data.status === "not_connected") {
-        if (data.status === "not_connected") saveSubscriptions(subscriptionKey, null);
-        setSubscriptionNotice({ message: data.reason || "YouTube 구독을 동기화하려면 Google을 연동해 주세요.", reconnect: true });
-        return;
-      }
-      if (!response.ok || !data.success || data.status !== "ok") {
-        throw new Error(data.reason || "YouTube 구독 채널을 가져오지 못했습니다.");
-      }
-
-      const latest = readSubscriptions(subscriptionKey)?.bundle;
-      const { bundles: synced } = mergeSubscriptionBundle(latest ? [latest] : [], data.channels, new Date().toISOString());
-      const bundle = synced[0];
-      const imported = bundle?.channels.length ?? 0;
-      const total = Math.max(data.total ?? imported, imported);
-      if (!saveSubscriptions(subscriptionKey, { bundle, at: Date.now(), total })) {
-        throw new Error("유튜브 구독 채널을 브라우저에 저장하지 못했습니다.");
-      }
-      setSubscriptionNotice(imported === 0
-        ? { message: "연동된 YouTube 계정에 구독 채널이 없습니다.", reconnect: false }
-        : null);
-      if (imported > 0 && (force || !latest)) {
-        onNotify?.(
-          `YouTube 구독 ${total}개 중 ${imported}개를 [${YOUTUBE_SUBSCRIPTION_BUNDLE_NAME}]에 동기화했습니다.`
-        );
-      }
-    } catch (error) {
-      if (!controller.signal.aborted) {
-        setSubscriptionNotice({
-          message: error instanceof Error ? error.message : "YouTube 구독 채널을 가져오지 못했습니다.",
-          reconnect: false,
-        });
-      }
-    } finally {
-      if (subscriptionRequest.current === controller) {
-        subscriptionRequest.current = null;
-        setSyncingSubscriptions(false);
-      }
-    }
-  }, [onNotify, subscriptionKey]);
-
   useEffect(() => {
-    if (!subscriptionKey) return;
+    if (!subscriptionKey) {
+      return;
+    }
     const update = () => setSubscriptions(readSubscriptions(subscriptionKey));
     const onStorage = (event: StorageEvent) => {
       if (event.key === subscriptionKey || event.key === null) update();
@@ -264,21 +211,8 @@ export function YouTubeBundleWidget({ onNotify, userScope, subscriptionKey }: Yo
     return () => {
       window.removeEventListener(YOUTUBE_SUBSCRIPTIONS_CHANGED_EVENT, update);
       window.removeEventListener("storage", onStorage);
-      subscriptionRequest.current?.abort();
-      subscriptionRequest.current = null;
     };
   }, [subscriptionKey]);
-
-  useEffect(() => {
-    if (!subscriptionKey) return;
-    const run = () => void syncSubscriptions();
-    const initial = window.setTimeout(run, 0);
-    const interval = window.setInterval(run, 60_000);
-    return () => {
-      window.clearTimeout(initial);
-      window.clearInterval(interval);
-    };
-  }, [subscriptionKey, syncSubscriptions]);
 
   const handleSelectBundle = (id: string) => {
     if (id === currentBundle?.id) return;
@@ -323,24 +257,24 @@ export function YouTubeBundleWidget({ onNotify, userScope, subscriptionKey }: Yo
         <div className={styles.titleGroup}>
           <div className={styles.title}>
             <UiIcon name="video" size={18} />
-            <span>유튜브 테마 묶음 피드</span>
+            <span>{subscriptionView ? YOUTUBE_SUBSCRIPTION_BUNDLE_NAME : "유튜브 테마 묶음 피드"}</span>
           </div>
-          <span className={styles.titleBadge}>스마트 번들</span>
+          <span className={styles.titleBadge}>{subscriptionView ? `${channels?.length ?? 0}개` : "스마트 번들"}</span>
         </div>
 
         <div className={styles.headerActions}>
-          {subscriptionKey ? (
+          {subscriptionView && (subscriptionKey ? (
             <button
               type="button"
               className={styles.refreshBtn}
-              onClick={() => void syncSubscriptions(true)}
-              disabled={syncingSubscriptions || subscriptionBundle?.enabled === false}
+              onClick={() => void subscriptionView.sync(true)}
+              disabled={subscriptionView.syncing}
             >
-              {syncingSubscriptions ? "구독 동기화 중…" : "구독 동기화"}
+              {subscriptionView.syncing ? "가져오는 중…" : "가져오기"}
             </button>
           ) : (
             <a className={styles.refreshBtn} href="/api/auth/google/signin">Google 연동</a>
-          )}
+          ))}
           <button
             type="button"
             className={styles.refreshBtn}
@@ -351,62 +285,89 @@ export function YouTubeBundleWidget({ onNotify, userScope, subscriptionKey }: Yo
             }}
             disabled={loading || !currentBundle}
           >
-            {loading ? "읽는 중..." : "↻ 새로고침"}
+            {loading ? "읽는 중..." : subscriptionView ? "영상 새로고침" : "↻ 새로고침"}
           </button>
         </div>
       </div>
 
-      <div className={styles.bundleTabs} role="tablist" aria-label="유튜브 번들">
-        {enabledBundles.map((bundle) => (
-          <button
-            key={bundle.id}
-            type="button"
-            role="tab"
-            aria-selected={bundle.id === currentBundle?.id}
-            aria-controls={tabPanelId}
-            tabIndex={bundle.id === currentBundle?.id ? 0 : -1}
-            ref={(element) => {
-              if (element) tabRefs.current.set(bundle.id, element);
-              else tabRefs.current.delete(bundle.id);
-            }}
-            className={`${styles.bundleTab} ${bundle.id === currentBundle?.id ? styles.bundleTabActive : ""}`}
-            onClick={() => handleSelectBundle(bundle.id)}
-            onKeyDown={(event) => handleBundleTabKeyDown(event, bundle.id)}
-          >
-            <span>{bundle.name}</span>
-          </button>
-        ))}
-      </div>
-
-      {subscriptionNotice && (
-        <div className={styles.syncHint} role="status">
-          <span>{subscriptionNotice.message}</span>
-          {subscriptionNotice.reconnect && <a href="/api/auth/google/signin">Google 다시 연동</a>}
-          <button type="button" className={styles.syncHintClose} onClick={() => setSubscriptionNotice(null)}>
-            닫기
-          </button>
+      {subscriptionView ? (
+        <>
+          {subscriptionView.notice && (
+            <div className={styles.syncHint} role="status">
+              <span>{subscriptionView.notice.message}</span>
+              {subscriptionView.notice.reconnect && <a href="/api/auth/google/signin">Google 다시 연동</a>}
+              <button type="button" className={styles.syncHintClose} onClick={subscriptionView.dismiss}>닫기</button>
+            </div>
+          )}
+          {channels && channels.length > 0 && (
+            <select
+              aria-label="구독 채널 선택"
+              className={styles.subscriptionSelect}
+              value={selected?.id ?? ""}
+              onChange={(event) => {
+                setChannelId(event.target.value);
+                setSelectedChannel("all");
+                setVideos([]);
+                setBriefing(null);
+                setErrorMessage("");
+              }}
+            >
+              <option value="">모아보기 · {subscriptionBundle?.channels.length}개 채널 (개별 채널 선택)</option>
+              {channels.map((channel) => <option key={channel.id} value={channel.id}>{channel.name}</option>)}
+            </select>
+          )}
+        </>
+      ) : (
+        <div className={styles.bundleTabs} role="tablist" aria-label="유튜브 번들">
+          {enabledBundles.map((bundle) => (
+            <button
+              key={bundle.id}
+              type="button"
+              role="tab"
+              aria-selected={bundle.id === currentBundle?.id}
+              aria-controls={tabPanelId}
+              tabIndex={bundle.id === currentBundle?.id ? 0 : -1}
+              ref={(element) => {
+                if (element) tabRefs.current.set(bundle.id, element);
+                else tabRefs.current.delete(bundle.id);
+              }}
+              className={`${styles.bundleTab} ${bundle.id === currentBundle?.id ? styles.bundleTabActive : ""}`}
+              onClick={() => handleSelectBundle(bundle.id)}
+              onKeyDown={(event) => handleBundleTabKeyDown(event, bundle.id)}
+            >
+              <span>{bundle.name}</span>
+            </button>
+          ))}
         </div>
       )}
 
-      {currentBundle && isSubscriptionBundle(currentBundle) && subscriptions && (
+      {subscriptions && (subscriptionView || (currentBundle && isSubscriptionBundle(currentBundle))) && (
+        <div className={styles.syncTime}>
+          {subscriptions.total > (channels?.length ?? 0) && `전체 ${subscriptions.total}개 중 ${channels?.length ?? 0}개 저장 · `}
+          마지막 동기화 {new Date(subscriptions.at).toLocaleString("ko-KR")}
+        </div>
+      )}
+
+      {!currentBundle && subscriptionView && (
         <div className={styles.loadingHint}>
-          YouTube 구독 {subscriptions.total}개 중 {currentBundle.channels.length}개
-          {" · 마지막 동기화 "}
-          {new Date(subscriptions.at).toLocaleString("ko-KR")}
+          {!subscriptionKey ? "Google 계정을 연동해 구독 채널을 가져오세요."
+            : subscriptionView.syncing ? "구독 채널을 가져오는 중입니다."
+            : subscriptions ? "이 계정에 구독 중인 채널이 없습니다."
+            : "가져오기를 누르면 YouTube 구독 채널이 여기에 표시됩니다."}
         </div>
       )}
 
-      {!currentBundle && (
+      {!currentBundle && !subscriptionView && (
         <div className={styles.loadingHint}>활성화된 유튜브 번들이 없습니다. 설정에서 번들을 켜 주세요.</div>
       )}
 
       <div
         id={tabPanelId}
-        role="tabpanel"
+        role={subscriptionView ? "region" : "tabpanel"}
         className={styles.tabPanel}
         aria-label={currentBundle ? `${currentBundle.name} 영상` : "유튜브 번들 영상"}
       >
-      {currentBundle && currentBundle.channels.length > 0 && (
+      {currentBundle && !selected && currentBundle.channels.length > 0 && (
         <div className={styles.channelFilters} aria-label="채널 필터">
           <button
             type="button"
@@ -428,7 +389,7 @@ export function YouTubeBundleWidget({ onNotify, userScope, subscriptionKey }: Yo
         </div>
       )}
 
-      {briefing && (
+      {currentBundle && briefing && (
         <div className={styles.briefingCard}>
           <div className={styles.briefingHeader}>
             <span>{currentBundle?.name} AI 다이제스트</span>
@@ -442,11 +403,11 @@ export function YouTubeBundleWidget({ onNotify, userScope, subscriptionKey }: Yo
         </div>
       )}
 
-      {errorMessage && <div className={styles.errorHint} role="status">{errorMessage}</div>}
+      {currentBundle && errorMessage && <div className={styles.errorHint} role="status">{errorMessage}</div>}
 
-      {loading && videos.length === 0 ? (
+      {!currentBundle ? null : loading && videos.length === 0 ? (
         <div className={styles.loadingHint}>{currentBundle?.name} 채널의 최신 영상을 모으는 중입니다...</div>
-      ) : displayedVideos.length === 0 && currentBundle ? (
+      ) : displayedVideos.length === 0 ? (
         <div className={styles.loadingHint}>표시할 영상이 없습니다.</div>
       ) : (
         <div className={styles.videoGrid}>
@@ -497,7 +458,7 @@ export function YouTubeBundleWidget({ onNotify, userScope, subscriptionKey }: Yo
           initialIsMini={initialIsMini}
           initialPlayerState={continuitySession?.playerState}
           initialWasPlaying={continuitySession?.wasPlayingOnHide}
-          activeWidgetId="youtube"
+          activeWidgetId={subscriptionView ? "youtube-subscriptions" : "youtube"}
           userScope={userScope}
           onClose={() => {
             setSelectedVideo(null);

@@ -1,11 +1,12 @@
 import { loadLS, LS_YOUTUBE_SUBSCRIPTION_SYNC, saveLS } from "@/lib/localStore";
-import type { YouTubeBundle } from "@/lib/types/youtube";
+import type { YouTubeBundle, YouTubeChannelSource } from "@/lib/types/youtube";
 import { computeUserScope } from "./continuity";
 
 export const YOUTUBE_SUBSCRIPTIONS_CHANGED_EVENT = "ct:youtube-subscriptions-changed";
 
 interface SavedSubscriptions {
   bundle?: YouTubeBundle;
+  channels?: YouTubeChannelSource[];
   at: number;
   total: number;
 }

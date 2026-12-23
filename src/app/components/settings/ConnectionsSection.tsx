@@ -15,6 +15,8 @@ interface Props {
   errors: MailsResponse["errors"];
   driveBackupEnabled: boolean;
   onChangeDriveBackupEnabled: (enabled: boolean) => void;
+  youtubeSyncEnabled: boolean;
+  onChangeYoutubeSyncEnabled: (enabled: boolean) => void;
   sparkEnabled: boolean;
   onChangeSparkEnabled: (enabled: boolean) => void;
   /** File System Access API 지원 여부 (Chrome/Edge) */
@@ -45,6 +47,8 @@ export function ConnectionsSection({
   errors,
   driveBackupEnabled,
   onChangeDriveBackupEnabled,
+  youtubeSyncEnabled,
+  onChangeYoutubeSyncEnabled,
   sparkEnabled,
   onChangeSparkEnabled,
   fsaSupported,
@@ -194,6 +198,19 @@ export function ConnectionsSection({
                   type="checkbox"
                   checked={sparkEnabled}
                   onChange={(event) => onChangeSparkEnabled(event.target.checked)}
+                />
+              </label>
+              <label className={styles.settingToggleRow}>
+                <div className={styles.settingToggleCopy}>
+                  <span className={styles.settingToggleTitle}>YouTube 구독 채널 자동 동기화</span>
+                  <div className={styles.settingToggleDesc}>
+                    Google 연동 시 구독 목록을 가져오고 앱이 열려 있는 동안 30분마다 갱신합니다. 꺼도 영상·채널 → 내 구독 채널에서 직접 가져올 수 있습니다.
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={youtubeSyncEnabled}
+                  onChange={(event) => onChangeYoutubeSyncEnabled(event.target.checked)}
                 />
               </label>
             </div>

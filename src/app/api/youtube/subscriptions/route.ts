@@ -65,6 +65,7 @@ export async function GET(req: NextRequest) {
     return json({ success: false, reason: "연동 계정이 변경되었습니다. CoffeeTide를 새로고침해 주세요.", channels: [] }, 409);
   }
 
+  const limit = req.nextUrl.searchParams.get("all") === "1" ? "all" : YOUTUBE_SUBSCRIPTION_BUNDLE_MAX_CHANNELS;
   let sessionChanged = false;
   const finish = async (response: NextResponse, current: SessionData) => {
     if (!sessionChanged) return response;
@@ -94,7 +95,7 @@ export async function GET(req: NextRequest) {
     try {
       result = await fetchYouTubeSubscriptions(
         session.googleToken!,
-        YOUTUBE_SUBSCRIPTION_BUNDLE_MAX_CHANNELS
+        limit
       );
     } catch (error) {
       if (!(error instanceof GoogleYouTubeApiError) || error.status !== 401) throw error;
@@ -104,7 +105,7 @@ export async function GET(req: NextRequest) {
       sessionChanged = true;
       result = await fetchYouTubeSubscriptions(
         session.googleToken!,
-        YOUTUBE_SUBSCRIPTION_BUNDLE_MAX_CHANNELS
+        limit
       );
     }
     return finish(

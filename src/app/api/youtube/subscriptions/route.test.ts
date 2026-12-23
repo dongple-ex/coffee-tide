@@ -82,6 +82,15 @@ describe("youtube subscriptions API", () => {
     expect(mocks.writeSession).not.toHaveBeenCalled();
   });
 
+  it("keeps the complete import mode when retrying after a token refresh", async () => {
+    const { GET } = await import("./route");
+    mocks.refreshChannel.mockResolvedValue({ ...session, googleToken: "new-token" });
+    mocks.fetchSubscriptions.mockRejectedValueOnce(await apiError(401, "expired"));
+    const response = await GET(new NextRequest("http://localhost/api/youtube/subscriptions?all=1"));
+    expect(response.status).toBe(200);
+    expect(mocks.fetchSubscriptions.mock.calls).toEqual([["old-token", "all"], ["new-token", "all"]]);
+  });
+
   it("rejects a request from a tab still showing a different linked account", async () => {
     const { GET } = await import("./route");
     const response = await GET(new NextRequest("http://localhost/api/youtube/subscriptions", {

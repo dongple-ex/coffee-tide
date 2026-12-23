@@ -68,25 +68,46 @@ export function parseYouTubeSubscriptions(payload: unknown): {
 
 export async function fetchYouTubeSubscriptions(
   token: string,
-  maxResults: number
+  maxResults: number | "all"
 ): Promise<{ channels: YouTubeChannelSource[]; total: number }> {
+  const channels = new Map<string, YouTubeChannelSource>();
+  const seenPages = new Set<string>();
+  const signal = AbortSignal.timeout(maxResults === "all" ? 30_000 : FETCH_TIMEOUT_MS);
+  const size = maxResults === "all" ? MAX_PAGE_SIZE : Math.min(Math.max(1, Math.trunc(maxResults)), MAX_PAGE_SIZE);
   const params = new URLSearchParams({
     part: "snippet",
     mine: "true",
     order: "relevance",
-    maxResults: String(Math.min(Math.max(1, Math.trunc(maxResults)), MAX_PAGE_SIZE)),
+    maxResults: String(size),
   });
-  const response = await fetch(`${SUBSCRIPTIONS_URL}?${params}`, {
-    headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
-    cache: "no-store",
-    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-  });
-  if (!response.ok) {
-    throw new GoogleYouTubeApiError(
-      `YouTube Data API ${response.status}`,
-      response.status,
-      (await response.text()).slice(0, 2_000)
-    );
+  let total = 0;
+  while (true) {
+    const response = await fetch(`${SUBSCRIPTIONS_URL}?${params}`, {
+      headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+      cache: "no-store",
+      signal,
+    });
+    if (!response.ok) {
+      throw new GoogleYouTubeApiError(
+        `YouTube Data API ${response.status}`,
+        response.status,
+        (await response.text()).slice(0, 2_000)
+      );
+    }
+    const payload: unknown = await response.json();
+    const page = parseYouTubeSubscriptions(payload);
+    for (const channel of page.channels) {
+      channels.set(channel.id, channel);
+    }
+    total = Math.max(total, page.total, channels.size);
+    const next = isRecord(payload) && payload.nextPageToken;
+    if (maxResults !== "all" || !next) {
+      return { channels: [...channels.values()], total };
+    }
+    if (typeof next !== "string" || seenPages.has(next)) {
+      throw new Error("YouTube 구독 목록의 다음 페이지를 확인할 수 없습니다.");
+    }
+    seenPages.add(next);
+    params.set("pageToken", next);
   }
-  return parseYouTubeSubscriptions(await response.json());
 }
