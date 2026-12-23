@@ -38,9 +38,10 @@ interface YouTubeBundleWidgetProps {
   onNotify?: (msg: string) => void;
   userScope?: string;
   subscriptionKey?: string;
+  googleStatus?: "checking" | "connected" | "disconnected" | "unavailable";
 }
 
-export function YouTubeBundleWidget({ onNotify, userScope, subscriptionKey, subscriptionView }: YouTubeBundleWidgetProps) {
+export function YouTubeBundleWidget({ onNotify, userScope, subscriptionKey, subscriptionView, googleStatus }: YouTubeBundleWidgetProps) {
   const tabPanelId = useId();
   const [bundles, setBundles] = useState<YouTubeBundle[]>(() =>
     loadLS<YouTubeBundle[]>(LS_YOUTUBE_BUNDLES, DEFAULT_YOUTUBE_BUNDLES).filter((bundle) => !isSubscriptionBundle(bundle))
@@ -76,6 +77,9 @@ export function YouTubeBundleWidget({ onNotify, userScope, subscriptionKey, subs
   const activeRequest = useRef<AbortController | null>(null);
   const tabRefs = useRef(new Map<string, HTMLButtonElement>());
   const isSubscriptionView = Boolean(subscriptionView);
+  const connectionHint = googleStatus === "checking" ? "Google 계정 연동 상태를 확인하고 있습니다."
+    : googleStatus === "disconnected" ? "Google 계정을 연동해 구독 채널을 가져오세요."
+    : "Google 계정 연동 상태를 확인하지 못했습니다. 설정에서 연결 상태를 확인해 주세요.";
   const subscriptionBundle = subscriptions?.bundle;
   const channels = subscriptions?.channels ?? subscriptionBundle?.channels;
   const selected = subscriptionView && channelId ? channels?.find((channel) => channel.id === channelId) : undefined;
@@ -270,7 +274,9 @@ export function YouTubeBundleWidget({ onNotify, userScope, subscriptionKey, subs
             <UiIcon name="video" size={18} />
             <span>{subscriptionView ? YOUTUBE_SUBSCRIPTION_BUNDLE_NAME : "유튜브 테마 묶음 피드"}</span>
           </div>
-          <span className={styles.titleBadge}>{subscriptionView ? `${channels?.length ?? 0}개` : "스마트 번들"}</span>
+          {(!subscriptionView || subscriptions) && (
+            <span className={styles.titleBadge}>{subscriptionView ? `${channels?.length ?? 0}개` : "스마트 번들"}</span>
+          )}
         </div>
 
         <div className={styles.headerActions}>
@@ -283,9 +289,9 @@ export function YouTubeBundleWidget({ onNotify, userScope, subscriptionKey, subs
             >
               {subscriptionView.syncing ? "가져오는 중…" : "가져오기"}
             </button>
-          ) : (
+          ) : googleStatus === "disconnected" ? (
             <a className={styles.refreshBtn} href="/api/auth/google/signin">Google 연동</a>
-          ))}
+          ) : null)}
           <button
             type="button"
             className={styles.refreshBtn}
@@ -354,8 +360,8 @@ export function YouTubeBundleWidget({ onNotify, userScope, subscriptionKey, subs
       )}
 
       {!currentBundle && subscriptionView && (
-        <div className={styles.loadingHint}>
-          {!subscriptionKey ? "Google 계정을 연동해 구독 채널을 가져오세요."
+        <div className={styles.loadingHint} role="status">
+          {!subscriptionKey ? connectionHint
             : subscriptionView.syncing ? "구독 채널을 가져오는 중입니다."
             : subscriptions ? "이 계정에 구독 중인 채널이 없습니다."
             : "가져오기를 누르면 YouTube 구독 채널이 여기에 표시됩니다."}
