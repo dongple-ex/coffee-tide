@@ -116,6 +116,19 @@
   gap: 14px;
 }
 
+.subscriptionSelect {
+  width: 100%;
+  min-width: 0;
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+
 .channelFilters {
   display: flex;
   gap: 6px;
@@ -301,6 +314,12 @@
   padding: 24px;
   font-size: 0.85rem;
   color: var(--text-dim);
+}
+
+.syncTime {
+  color: var(--text-dim);
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
 }
 
 .syncHint {

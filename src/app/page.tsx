@@ -117,6 +117,7 @@ import {
 } from "@/lib/ai/chromeCanaryAi";
 import type { CustomWidgetConfig } from "./components/CustomNewsWidget";
 import { ContextualRecStrip } from "./components/youtube/ContextualRecStrip";
+import { useYouTubeSubscriptions } from "./components/youtube/useYouTubeSubscriptions";
 import { WidgetLibrary } from "./components/widgets/WidgetLibrary";
 import {
   addAffectionExp,
@@ -418,6 +419,7 @@ export default function Home() {
   const youtubeSubscriptionKey = connections?.google
     ? subscriptionStorageKey(userScope, connections.googleEmail)
     : undefined;
+  const youtubeSync = useYouTubeSubscriptions(userScope, phase === "ready" ? youtubeSubscriptionKey : undefined, showToast);
   const [errors, setErrors] = useState<MailsResponse["errors"]>();
   const [aiError, setAiError] = useState(false);
   // 원칙 4(부분 실패 허용): 수집 API 실패·세션 만료는 화면을 막지 않고 배너로 안내
@@ -4184,10 +4186,11 @@ export default function Home() {
                 />
               </div>
             )}
-            {activeWidget === "youtube" && (
+            {(activeWidget === "youtube" || activeWidget === "youtube-subscriptions") && (
               <div className={styles.widgetPanel}>
                 <YouTubeBundleWidget
-                  key={youtubeSubscriptionKey ?? userScope ?? "guest"}
+                  key={`${activeWidget}:${youtubeSubscriptionKey ?? userScope ?? "guest"}`}
+                  subscriptionView={activeWidget === "youtube-subscriptions" ? youtubeSync : undefined}
                   onNotify={notifyFromWidget}
                   userScope={userScope}
                   subscriptionKey={youtubeSubscriptionKey}
@@ -4865,6 +4868,8 @@ export default function Home() {
             showToast(checked ? "Google Drive 일자별 백업 기능이 켜졌습니다." : "Google Drive 일자별 백업 기능이 꺼졌습니다.");
           }}
           sparkEnabled={sparkEnabled}
+          youtubeSyncEnabled={youtubeSync.enabled}
+          onChangeYoutubeSyncEnabled={youtubeSync.changeEnabled}
           onChangeSparkEnabled={(checked) => {
             setSparkEnabled(checked);
             saveLS(LS_SPARK_ENABLED, checked);

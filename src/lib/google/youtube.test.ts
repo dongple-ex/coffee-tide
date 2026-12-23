@@ -85,6 +85,28 @@ describe("fetchYouTubeSubscriptions", () => {
     expect((init.headers as Record<string, string>).Authorization).toBe("Bearer token-123");
   });
 
+  it("imports all pages and deduplicates channels across page boundaries", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json({ items: [item(CHANNEL_A, "A")], nextPageToken: "second", pageInfo: { totalResults: 2 } }))
+      .mockResolvedValueOnce(Response.json({ items: [item(CHANNEL_A, "A"), item(CHANNEL_B, "B")] }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await fetchYouTubeSubscriptions("token", "all");
+    expect(result.channels.map((channel) => channel.id)).toEqual([CHANNEL_A, CHANNEL_B]);
+    expect(result.total).toBe(2);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const params = new URL(fetchMock.mock.calls[1][0]).searchParams;
+    expect(params.get("maxResults")).toBe("50");
+    expect(params.get("pageToken")).toBe("second");
+  });
+
+  it("rejects a partial import when the next page fails", async () => {
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce(Response.json({ items: [item(CHANNEL_A, "A")], nextPageToken: "second" }))
+      .mockResolvedValueOnce(new Response("quotaExceeded", { status: 403 })));
+    await expect(fetchYouTubeSubscriptions("token", "all")).rejects.toMatchObject({ status: 403 });
+  });
+
   it("raises a typed error that distinguishes a missing scope", async () => {
     vi.stubGlobal(
       "fetch",

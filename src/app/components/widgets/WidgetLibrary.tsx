@@ -16,6 +16,7 @@ const TOOLS: LibraryItem[] = [
   { id: "shortcuts", name: "바로가기 즐겨찾기", folder: "tools", icon: "bookmark" },
   { id: "social", name: "소식 번들", folder: "bundles", icon: "inbox" },
   { id: "youtube", name: "유튜브 번들", folder: "bundles", icon: "video" },
+  { id: "youtube-subscriptions", name: "내 구독 채널", folder: "video", icon: "video" },
   { id: "threads", name: "Threads 피드", folder: "bundles", mark: "@" },
 ];
 

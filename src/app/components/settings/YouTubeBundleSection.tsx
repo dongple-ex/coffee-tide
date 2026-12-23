@@ -215,7 +215,7 @@ export function YouTubeBundleSection({ onNotify, subscriptionKey }: Props) {
 
       <p className={styles.connNote}>
         원하는 주제별 채널 묶음(번들)을 개수 제한 없이 만들고 관리할 수 있습니다. 휴식·도구의 <b>유튜브 번들</b>에서 모아보고 AI 브리핑을 받으세요.
-        Google을 연동하면 구독 중인 YouTube 채널이 <b>내 구독 채널</b> 번들로 자동 추가됩니다(관련도 상위 8개). 이 번들은 끄기만 할 수 있고, Google 연동을 해제하면 사라집니다.
+        <b>영상·채널 → 내 구독 채널</b>에서 전체 목록을 가져오세요. 여기서는 구독 채널 중 최대 8개를 모아 보는 번들의 표시 여부를 설정합니다.
       </p>
 
       {/* 번들 목록 및 ON/OFF 토글 */}
@@ -245,7 +245,7 @@ export function YouTubeBundleSection({ onNotify, subscriptionKey }: Props) {
               </div>
 
               {isSubscriptionBundle(bundle) ? (
-                <span style={{ fontSize: "0.75rem", color: "var(--text-dim)" }}>Google 구독 자동 연동</span>
+                <span style={{ fontSize: "0.75rem", color: "var(--text-dim)" }}>구독 채널 모아보기</span>
               ) : (
               <button
                 type="button"

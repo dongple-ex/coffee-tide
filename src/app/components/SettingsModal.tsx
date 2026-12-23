@@ -77,6 +77,8 @@ export interface SettingsModalProps {
   onChangeCompactMode: (enabled: boolean) => void;
   driveBackupEnabled: boolean;
   onChangeDriveBackupEnabled: (enabled: boolean) => void;
+  youtubeSyncEnabled: boolean;
+  onChangeYoutubeSyncEnabled: (enabled: boolean) => void;
   sparkEnabled: boolean;
   onChangeSparkEnabled: (enabled: boolean) => void;
   canvasEnabled?: boolean;
@@ -168,6 +170,8 @@ export function SettingsModal({
   onChangeCompactMode,
   driveBackupEnabled,
   onChangeDriveBackupEnabled,
+  youtubeSyncEnabled,
+  onChangeYoutubeSyncEnabled,
   sparkEnabled,
   onChangeSparkEnabled,
   canvasEnabled = true,
@@ -431,6 +435,8 @@ export function SettingsModal({
               errors={errors}
               driveBackupEnabled={driveBackupEnabled}
               onChangeDriveBackupEnabled={onChangeDriveBackupEnabled}
+              youtubeSyncEnabled={youtubeSyncEnabled}
+              onChangeYoutubeSyncEnabled={onChangeYoutubeSyncEnabled}
               sparkEnabled={sparkEnabled}
               onChangeSparkEnabled={onChangeSparkEnabled}
               fsaSupported={fsaSupported}
