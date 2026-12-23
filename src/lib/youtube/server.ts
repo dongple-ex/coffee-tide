@@ -188,7 +188,7 @@ function parseRssVideos(xml: string, channelName: string): YouTubeVideo[] {
   return videos;
 }
 
-export async function fetchYouTubeChannelVideos(source: string, channelName: string): Promise<YouTubeVideo[]> {
+export async function fetchYouTubeChannelVideos(source: string, channelName: string, subscription?: { refresh: boolean }): Promise<YouTubeVideo[]> {
   const targetUrl = normalizeYouTubeChannelUrl(source);
   if (!targetUrl) throw new Error("허용되지 않은 YouTube 채널 주소입니다.");
 
@@ -199,12 +199,20 @@ export async function fetchYouTubeChannelVideos(source: string, channelName: str
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
       "Accept-Language": "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7",
     },
-    next: { revalidate: 300 },
+    next: { revalidate: subscription?.refresh ? 0 : 300 },
     signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
   });
-  if (!response.ok) return [];
+  if (!response.ok) {
+    if (subscription) {
+      throw new Error(`YouTube 채널 페이지 조회 실패 (HTTP ${response.status})`);
+    }
+    return [];
+  }
 
   const text = await readResponseTextLimited(response);
+  if (subscription) {
+    return parseYoutubeVideosFromHtml(text, channelName);
+  }
   if (text.includes("ytInitialData")) {
     const videos = parseYoutubeVideosFromHtml(text, channelName);
     if (videos.length > 0) return videos;
