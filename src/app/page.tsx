@@ -3732,6 +3732,10 @@ export default function Home() {
   }
 
   const loadingMails = !mailLoaded && !fetchFailed && !sessionExpired;
+  const googleStatus = !connections ? (loadingMails ? "checking" : "unavailable")
+    : connections.google ? "connected"
+    : errors?.google ? "unavailable"
+    : "disconnected";
   const isAnyConnected =
     (connections ? Object.values(connections).some((v) => v === true) : false) ||
     browserFolders.length > 0;
@@ -4194,6 +4198,7 @@ export default function Home() {
                   onNotify={notifyFromWidget}
                   userScope={userScope}
                   subscriptionKey={youtubeSubscriptionKey}
+                  googleStatus={googleStatus}
                 />
               </div>
             )}
