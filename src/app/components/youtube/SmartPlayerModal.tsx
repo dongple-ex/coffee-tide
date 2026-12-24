@@ -67,6 +67,10 @@ function formatSecondsToMinute(seconds: number): string {
   return `${m}분 ${s < 10 ? `0${s}` : s}초`;
 }
 
+function listenToPlayer(frame: HTMLIFrameElement | null) {
+  frame?.contentWindow?.postMessage(JSON.stringify({ event: "listening", id: 1 }), YOUTUBE_EMBED_ORIGIN);
+}
+
 export function SmartPlayerModal({
   video,
   onClose,
@@ -88,9 +92,7 @@ export function SmartPlayerModal({
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const pipIframeRef = useRef<HTMLIFrameElement>(null);
   const modalContainerRef = useRef<HTMLDivElement>(null);
-  const closeButtonRef = useRef<HTMLButtonElement>(null);
-  const minimizeButtonRef = useRef<HTMLButtonElement>(null);
-  const miniRestoreButtonRef = useRef<HTMLButtonElement>(null);
+  const viewButtonRef = useRef<HTMLButtonElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const chatRequestRef = useRef<AbortController | null>(null);
   const onCloseRef = useRef(onClose);
@@ -100,7 +102,8 @@ export function SmartPlayerModal({
   const modeMountedRef = useRef(false);
   const previousVideoMiniRef = useRef(false);
   const durationRef = useRef(0);
-  const [elapsed, setElapsed] = useState(initialSeekTime || 0);
+  const pendingSeekRef = useRef<{ position: number; expiresAt: number } | null>(null);
+  const [elapsed, setElapsed] = useState(Math.floor(initialSeekTime || 0));
   const [playerReady, setPlayerReady] = useState(false);
   const [playerError, setPlayerError] = useState("");
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -116,6 +119,7 @@ export function SmartPlayerModal({
   const [pipPlayback, setPipPlayback] = useState<YouTubePlaybackSnapshot>({ start: 0, autoplay: false, muted: false, rate: 1 });
   const pipWindowRef = useRef<Window | null>(null);
   const [isAudioCollapsed, setIsAudioCollapsed] = useState(false);
+  const nativePiPSupported = !nativePiPUnavailable && typeof window !== "undefined" && typeof window.documentPictureInPicture?.requestWindow === "function";
 
   useEffect(() => {
     audioOnlyRef.current = audioOnly;
@@ -134,8 +138,7 @@ export function SmartPlayerModal({
   // 재생 위치 및 상태 추적용 Ref
   const currentTimeRef = useRef<number>(initialSeekTime || 0);
   const [mainPlayback, setMainPlayback] = useState({ start: initialSeekTime || 0, autoplay: shouldAutoplay });
-  const initialRenderedPlayerState: PlayerState =
-    initialPlayerState || (shouldAutoplay ? "playing" : "paused");
+  const initialRenderedPlayerState: PlayerState = shouldAutoplay ? "unknown" : initialPlayerState || "paused";
   const [playerState, setPlayerState] = useState<PlayerState>(initialRenderedPlayerState);
   const playerStateRef = useRef<PlayerState>(initialRenderedPlayerState);
   const wasPlayingRef = useRef<boolean>(shouldAutoplay);
@@ -225,48 +228,41 @@ export function SmartPlayerModal({
   // IFrame 내부 특정 초로 이동 및 자동 재생
   const seekTo = useCallback((seconds: number, autoplay = true) => {
     const position = Math.max(0, Math.min(seconds, durationRef.current || Infinity));
+    pendingSeekRef.current = { position, expiresAt: performance.now() + 1000 };
     postIframeCommand("seekTo", [position, true]);
     postIframeCommand(autoplay ? "playVideo" : "pauseVideo");
-    currentTimeRef.current = position;
-    setElapsed(Math.floor(position));
-    onNotify?.(`⏱️ ${Math.floor(seconds / 60)}분 ${Math.floor(seconds % 60)}초 시점으로 이동했습니다.`);
+    onNotify?.(`⏱️ ${formatSecondsToMinute(position)} 시점으로 이동을 요청했습니다.`);
   }, [postIframeCommand, onNotify]);
 
   // 재생 / 일시정지 토글
   const togglePlayPause = useCallback(() => {
     if (playerStateRef.current === "playing") {
       postIframeCommand("pauseVideo");
-      updatePlayerState("paused");
       wasPlayingRef.current = false;
-      onNotify?.("⏸️ 영상이 일시정지되었습니다.");
     } else {
       postIframeCommand("playVideo");
-      updatePlayerState("playing");
-      wasPlayingRef.current = true;
-      onNotify?.("▶️ 영상 재생이 시작되었습니다.");
+      if (playerStateRef.current === "unknown") {
+        onNotify?.("재생을 요청했습니다. 시작되지 않으면 영상 안의 안내를 확인해 주세요.");
+      }
     }
-  }, [postIframeCommand, onNotify, updatePlayerState]);
+  }, [postIframeCommand, onNotify]);
 
   // 앞뒤 시간 스킵
   const skipSeconds = useCallback((delta: number) => {
-    const nextTime = Math.max(0, currentTimeRef.current + delta);
-    seekTo(nextTime, wasPlayingRef.current);
+    const pending = pendingSeekRef.current;
+    const position = pending && performance.now() < pending.expiresAt ? pending.position : currentTimeRef.current;
+    seekTo(position + delta, wasPlayingRef.current);
   }, [seekTo]);
 
   // 음소거 토글
   const toggleMute = useCallback(() => {
-    const next = !isMuted;
-    setIsMuted(next);
-    postIframeCommand(next ? "mute" : "unMute");
-    onNotify?.(next ? "🔇 음소거되었습니다." : "🔊 음소거가 해제되었습니다.");
-  }, [isMuted, postIframeCommand, onNotify]);
+    postIframeCommand(isMuted ? "unMute" : "mute");
+  }, [isMuted, postIframeCommand]);
 
   // 배속 변경
   const changePlaybackRate = useCallback((rate: number) => {
-    setPlaybackRate(rate);
     postIframeCommand("setPlaybackRate", [rate]);
-    onNotify?.(`⚡ 재생 속도: ${rate}배속`);
-  }, [postIframeCommand, onNotify]);
+  }, [postIframeCommand]);
 
 
   const closeDocumentPiP = useCallback(() => {
@@ -278,7 +274,10 @@ export function SmartPlayerModal({
     pipWindowRef.current = null;
     setPipWindow(null);
     setIsPiPActive(false);
-    if (activeWindow && !activeWindow.closed) activeWindow.close();
+    if (activeWindow && !activeWindow.closed) {
+      activeWindow.close();
+      window.focus();
+    }
   }, []);
 
   const restoreFullView = useCallback(() => {
@@ -312,13 +311,11 @@ export function SmartPlayerModal({
 
   const toggleFullscreen = useCallback(async () => {
     try {
-      if (document.fullscreenElement) await document.exitFullscreen();
-      else if (modalContainerRef.current?.requestFullscreen && document.fullscreenEnabled) {
-        restoreFullView();
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+      } else if (modalContainerRef.current?.requestFullscreen && document.fullscreenEnabled) {
         await modalContainerRef.current.requestFullscreen();
-      } else {
         restoreFullView();
-        onNotify?.("전체 보기로 전환했습니다. 브라우저 전체화면은 영상 안의 전체화면 버튼이나 YouTube 원본에서 사용할 수 있습니다.");
       }
     } catch {
       onNotify?.("브라우저 전체화면을 열지 못했습니다. 영상 안의 전체화면 버튼을 이용해 주세요.");
@@ -337,7 +334,6 @@ export function SmartPlayerModal({
 
     if (pipWindowRef.current) {
       closeDocumentPiP();
-      window.focus();
       return;
     }
 
@@ -395,9 +391,7 @@ export function SmartPlayerModal({
             setIsPiPActive(false);
             if (performance.now() - openedAt < 500) {
               setNativePiPUnavailable(true);
-              setAudioOnly(false);
-              setIsMini(true);
-              onNotify?.("브라우저가 PiP 창을 바로 닫아 축소 보기로 복원했습니다. YouTube 원본에서 브라우저 자체 PiP를 이용할 수 있습니다.");
+              onNotify?.("브라우저가 PiP 창을 바로 닫아 이전 화면으로 돌아왔습니다.");
             }
           }
         });
@@ -410,9 +404,7 @@ export function SmartPlayerModal({
 
     // 미지원 브라우저 안내
     closeDocumentPiP();
-    setAudioOnly(false);
-    setIsMini(true);
-    onNotify?.("앱 안의 축소 보기로 전환했습니다. OS PiP는 지원 브라우저에서, 브라우저 자체 PiP는 YouTube 원본의 영상 메뉴에서 이용할 수 있습니다.");
+    onNotify?.("PiP 창을 열지 못했습니다. YouTube 원본에서 브라우저의 PiP 기능을 확인해 주세요.");
   }, [video, onNotify, closeDocumentPiP, isMuted, playbackRate, nativePiPUnavailable]);
 
   // OS 항상 위 Document PiP에 오디오 조작 막대만 분리한다.
@@ -421,7 +413,6 @@ export function SmartPlayerModal({
 
     if (pipWindowRef.current) {
       closeDocumentPiP();
-      window.focus();
       return;
     }
 
@@ -623,12 +614,10 @@ export function SmartPlayerModal({
       if (!data) return;
       try {
         if (data.event === "onReady") {
+          pendingSeekRef.current = null;
           setPlayerReady(true);
           setPlayerError("");
-          iframeRef.current?.contentWindow?.postMessage(
-            JSON.stringify({ event: "listening", id: 1 }),
-            YOUTUBE_EMBED_ORIGIN
-          );
+          listenToPlayer(iframeRef.current);
           // start는 iframe URL로 복원한다. 준비 직후 seekTo는 멈춘 영상을 재생시킬 수 있다.
           postIframeCommand("setPlaybackRate", [playbackRate]);
           postIframeCommand(isMuted ? "mute" : "unMute");
@@ -642,7 +631,11 @@ export function SmartPlayerModal({
           setPlayerError(message);
           onNotify?.(message);
         }
-        if (data.event === "onAutoplayBlocked") onNotify?.("PiP 창의 재생 버튼을 눌러 영상을 시작해 주세요.");
+        if (data.event === "onAutoplayBlocked") {
+          wasPlayingRef.current = false;
+          updatePlayerState("paused");
+          onNotify?.(pipIframeRef.current ? "PiP 창의 재생 버튼을 눌러 영상을 시작해 주세요." : "자동 재생이 차단됐습니다. 재생 버튼을 눌러 주세요.");
+        }
 
         if (data.event === "infoDelivery" && data.info && typeof data.info === "object") {
           const info = data.info as Record<string, unknown>;
@@ -650,6 +643,9 @@ export function SmartPlayerModal({
           if (typeof info.muted === "boolean") setIsMuted(info.muted);
           if (typeof info.playbackRate === "number") setPlaybackRate(info.playbackRate);
           if (typeof info.currentTime === "number" && Number.isFinite(info.currentTime) && info.playerState !== -1 && info.playerState !== 5) {
+            if (pendingSeekRef.current && Math.abs(pendingSeekRef.current.position - info.currentTime) < 1) {
+              pendingSeekRef.current = null;
+            }
             setPlayerReady(true);
             currentTimeRef.current = info.currentTime;
             setElapsed(Math.floor(info.currentTime));
@@ -678,19 +674,8 @@ export function SmartPlayerModal({
 
     window.addEventListener("message", handleMessage);
 
-    const t1 = window.setTimeout(() => {
-      iframeRef.current?.contentWindow?.postMessage(
-        JSON.stringify({ event: "listening", id: 1 }),
-        YOUTUBE_EMBED_ORIGIN
-      );
-    }, 600);
-
-    const t2 = window.setTimeout(() => {
-      iframeRef.current?.contentWindow?.postMessage(
-        JSON.stringify({ event: "listening", id: 1 }),
-        YOUTUBE_EMBED_ORIGIN
-      );
-    }, 1800);
+    const t1 = window.setTimeout(() => listenToPlayer(iframeRef.current), 600);
+    const t2 = window.setTimeout(() => listenToPlayer(iframeRef.current), 1800);
 
     return () => {
       window.removeEventListener("message", handleMessage);
@@ -705,10 +690,7 @@ export function SmartPlayerModal({
       modeMountedRef.current = true;
       return;
     }
-    window.requestAnimationFrame(() => {
-      if (isMini) miniRestoreButtonRef.current?.focus();
-      else minimizeButtonRef.current?.focus();
-    });
+    window.requestAnimationFrame(() => viewButtonRef.current?.focus({ preventScroll: true }));
   }, [isMini]);
 
   useEffect(() => {
@@ -725,10 +707,7 @@ export function SmartPlayerModal({
   useEffect(() => {
     mountedRef.current = true;
     previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    window.requestAnimationFrame(() => {
-      if (isMiniRef.current) miniRestoreButtonRef.current?.focus();
-      else closeButtonRef.current?.focus();
-    });
+    window.requestAnimationFrame(() => modalContainerRef.current?.focus({ preventScroll: true }));
     return () => {
       mountedRef.current = false;
       chatRequestRef.current?.abort();
@@ -756,6 +735,12 @@ export function SmartPlayerModal({
       }
       if (isMiniRef.current && !pipWindowRef.current && !modalContainerRef.current?.contains(target)) return;
 
+      if (event.code === "Space" && target?.closest("button, a")) {
+        return;
+      }
+      if (!playerReady && !["Tab", "p", "P"].includes(event.key)) {
+        return;
+      }
       if (event.code === "Space") {
         event.preventDefault();
         togglePlayPause();
@@ -768,7 +753,7 @@ export function SmartPlayerModal({
       } else if (event.key === "m" || event.key === "M") {
         event.preventDefault();
         toggleMute();
-      } else if (event.key === "p" || event.key === "P") {
+      } else if ((event.key === "p" || event.key === "P") && (nativePiPSupported || pipWindowRef.current)) {
         event.preventDefault();
         if (audioOnlyRef.current) void handleToggleDocumentPiP();
         else void handleOpenVideoPiP();
@@ -810,7 +795,7 @@ export function SmartPlayerModal({
       window.removeEventListener("keydown", handleKeyDown);
       pipWindow?.removeEventListener("keydown", handleKeyDown);
     };
-  }, [handleExplicitClose, togglePlayPause, skipSeconds, toggleMute, handleToggleDocumentPiP, handleOpenVideoPiP, changePlaybackRate, playbackRate, closeDocumentPiP, toggleListening, restoreFullView, pipWindow]);
+  }, [handleExplicitClose, togglePlayPause, skipSeconds, toggleMute, handleToggleDocumentPiP, handleOpenVideoPiP, changePlaybackRate, playbackRate, closeDocumentPiP, toggleListening, restoreFullView, pipWindow, nativePiPSupported, playerReady]);
 
   useEffect(() => {
     if (isMini || isPiPActive) return;
@@ -967,7 +952,7 @@ export function SmartPlayerModal({
   if (!isClientMounted || typeof document === "undefined") {
     return null;
   }
-  const nativePiPSupported = !nativePiPUnavailable && Boolean(window.documentPictureInPicture?.requestWindow);
+  const fullscreenSupported = document.fullscreenEnabled && typeof document.documentElement.requestFullscreen === "function";
 
   return createPortal(
     <>
@@ -984,25 +969,17 @@ export function SmartPlayerModal({
           role={isAudioButtonCollapsed ? undefined : isNonModalFloating ? "region" : "dialog"}
           aria-modal={isAudioButtonCollapsed || isNonModalFloating ? undefined : true}
           aria-hidden={isAudioButtonCollapsed ? "true" : undefined}
+          inert={isAudioButtonCollapsed}
           aria-labelledby={isAudioButtonCollapsed ? undefined : isCompact ? miniTitleId : titleId}
           tabIndex={isAudioButtonCollapsed ? undefined : -1}
         >
           <div className={isCompact ? styles.miniHeader : styles.modalHeader}>
             {isCompact ? (
               <>
-                <button
-                  ref={miniRestoreButtonRef}
-                  type="button"
-                  className={styles.miniBrandButton}
-                  onClick={restoreFullView}
-                  title="CoffeeTide 화면 복원"
-                  aria-label="CoffeeTide 화면 복원"
-                >
-                  <Image src="/icon-192.png" alt="" width={26} height={26} aria-hidden="true" />
-                  <span>CoffeeTide</span>
-                </button>
+                {audioOnly ? <UiIcon name="headphones" size={18} /> : <Image src="/icon-192.png" alt="" width={26} height={26} />}
                 <div id={miniTitleId} className={styles.miniTitle} title={video.title}>
                   {video.title}
+                  {audioOnly && <small>듣기 모드 · {playerState === "playing" ? "재생 중" : playerState === "buffering" ? "버퍼링 중" : playerState === "unknown" ? "연결 확인 중" : playerState === "ended" ? "재생 완료" : "일시정지"}</small>}
                 </div>
               </>
             ) : (
@@ -1013,15 +990,16 @@ export function SmartPlayerModal({
             )}
 
             <div className={styles.headerActions}>
-              <a className={styles.headerActionBtn} href={youtubeWatchUrl(ytVideoId, elapsed)} target="_blank" rel="noopener noreferrer" aria-label="YouTube 원본 보기" title="현재 위치의 YouTube 원본 보기" onClick={(event) => {
+              <a className={styles.headerActionBtn} href={youtubeWatchUrl(ytVideoId, elapsed)} target="_blank" rel="noopener noreferrer" aria-label="YouTube 원본 보기" data-tooltip="현재 위치의 YouTube 원본 보기" onClick={(event) => {
                 event.currentTarget.href = youtubeWatchUrl(ytVideoId, currentTimeRef.current);
                 pauseForOriginal();
-              }}><UiIcon name="external-link" size={16} /></a>
-              <button type="button" className={styles.headerActionBtn} onClick={() => void toggleFullscreen()} aria-label={isFullscreen ? "브라우저 전체화면 종료" : "브라우저 전체화면"} data-tooltip={isFullscreen ? "브라우저 전체화면 종료" : "브라우저 전체화면"}><UiIcon name="expand" size={16} /></button>
+              }}><span>YouTube</span><UiIcon name="external-link" size={14} /></a>
+              {!audioOnly && !isPiPActive && (fullscreenSupported || isFullscreen) && (
+                <button type="button" className={styles.headerActionBtn} onClick={() => void toggleFullscreen()} aria-label={isFullscreen ? "브라우저 전체화면 종료" : "브라우저 전체화면"} data-tooltip={isFullscreen ? "브라우저 전체화면 종료" : "브라우저 전체화면"}><UiIcon name="expand" size={16} /></button>
+              )}
 
               {/* 닫기 */}
               <button
-                ref={closeButtonRef}
                 type="button"
                 className={styles.closeBtn}
                 onClick={handleExplicitClose}
@@ -1033,10 +1011,25 @@ export function SmartPlayerModal({
             </div>
           </div>
           <div className={styles.modeToolbar} role="group" aria-label="플레이어 보기 모드">
-            <button type="button" aria-pressed={audioOnly} onClick={toggleListening} aria-label={audioOnly ? "영상 보기로 돌아가기" : "듣기 모드"}><UiIcon name="headphones" size={14} />{audioOnly ? "영상 복귀" : "듣기"}</button>
-            <button ref={minimizeButtonRef} type="button" aria-pressed={isMini && !audioOnly && !isPiPActive} onClick={showMiniView} aria-label="축소 보기"><UiIcon name="minimize" size={14} />작게</button>
-            <button type="button" aria-pressed={isPiPActive} onClick={() => void (audioOnly ? handleToggleDocumentPiP() : handleOpenVideoPiP())} aria-label={isPiPActive ? "PiP에서 돌아가기" : "PiP 보기"} title={nativePiPSupported ? "브라우저의 항상 위 PiP 창" : "앱 축소 보기 · 브라우저 자체 PiP는 YouTube 원본에서 지원"}><UiIcon name="pip" size={14} />{isPiPActive ? "PiP 복귀" : nativePiPSupported ? "PiP" : "PiP · 앱"}</button>
-            <button type="button" aria-pressed={!isMini && !audioOnly && !isPiPActive} onClick={restoreFullView} aria-label="전체 보기"><UiIcon name="pip-restore" size={14} />전체 보기</button>
+            {!isPiPActive && (
+              <>
+                <button type="button" onClick={toggleListening} aria-label={audioOnly ? "영상 보기로 돌아가기" : "듣기 모드"}>
+                  <UiIcon name={audioOnly ? "video" : "headphones"} size={16} />{audioOnly ? "영상 복귀" : "듣기"}
+                </button>
+                {audioOnly ? (
+                  <button type="button" onClick={() => setIsAudioCollapsed(true)} aria-label="듣기 막대 숨기기"><UiIcon name="minimize" size={16} />막대 숨기기</button>
+                ) : (
+                  <button ref={viewButtonRef} type="button" onClick={isMini ? restoreFullView : showMiniView} aria-label={isMini ? "상세 보기" : "축소 보기"} title={isMini ? "영상과 함께 챕터, 요약, 질문 보기" : "작게 보기"}>
+                    <UiIcon name={isMini ? "chapters" : "minimize"} size={16} />{isMini ? "상세 보기" : "작게"}
+                  </button>
+                )}
+              </>
+            )}
+            {(nativePiPSupported || isPiPActive) && (
+              <button type="button" onClick={() => void (audioOnly ? handleToggleDocumentPiP() : handleOpenVideoPiP())} aria-label={isPiPActive ? "PiP에서 돌아가기" : "PiP 보기"} title={isPiPActive ? "이 창으로 돌아가기" : "브라우저의 항상 위 PiP 창"}>
+                <UiIcon name={isPiPActive ? "pip-restore" : "pip"} size={16} />{isPiPActive ? "이 창으로 복귀" : "PiP"}
+              </button>
+            )}
           </div>
 
           {showResumeNotice && initialSeekTime >= 3 && (
@@ -1049,9 +1042,9 @@ export function SmartPlayerModal({
                 <button
                   type="button"
                   className={styles.resumeBtn}
+                  disabled={!playerReady}
                   onClick={() => {
                     seekTo(initialSeekTime);
-                    postIframeCommand("playVideo");
                     setShowResumeNotice(false);
                   }}
                 >
@@ -1075,16 +1068,12 @@ export function SmartPlayerModal({
                 audioOnly ? styles.audioModeActive : ""
               }`}
             >
-              {audioOnly && !isAudioButtonCollapsed && <div className={styles.audioModeCard}>
-                <UiIcon name="headphones" size={18} />
-                <div className={styles.audioModeInfo}><strong>듣기 모드</strong><span>{playerState === "playing" ? "재생 중" : playerState === "buffering" ? "버퍼링 중" : playerState === "unknown" ? "연결 확인 중" : "일시정지"}</span></div>
-                <button type="button" className={styles.audioModeAction} onClick={() => setIsAudioCollapsed(true)} aria-label="듣기 막대 숨기기" title="듣기 막대 숨기기"><UiIcon name="minimize" size={14} /></button>
-              </div>}
               <div
                 className={
                   audioOnly ? styles.audioOnlyIframeSlot : isCompact ? styles.miniIframeWrapper : styles.iframeWrapper
                 }
                 aria-hidden={audioOnly ? "true" : undefined}
+                inert={audioOnly}
               >
                 {isPiPActive && pipType === "video" ? (
                   <div className={styles.pipPlaceholder}>
@@ -1093,18 +1082,11 @@ export function SmartPlayerModal({
                     <div className={styles.pipPlaceholderDesc}>
                       영상은 항상 위 창에 있습니다. 아래 조작 버튼을 그대로 사용할 수 있습니다.
                     </div>
-                    <button
-                      type="button"
-                      className={styles.pipPlaceholderBtn}
-                      onClick={restoreFullView}
-                    >
-                      <UiIcon name="pip-restore" size={14} />
-                      <span>CoffeeTide 화면으로 복귀</span>
-                    </button>
                   </div>
                 ) : (
                   <iframe
                     ref={iframeRef}
+                    onLoad={(event) => listenToPlayer(event.currentTarget)}
                     src={youtubeEmbedUrl(ytVideoId, window.location.origin, mainPlayback)}
                     title={video.title}
                     referrerPolicy="strict-origin-when-cross-origin"
@@ -1115,13 +1097,13 @@ export function SmartPlayerModal({
               </div>
 
               <div className={styles.playerControlsStrip} role="group" aria-label="재생 조작">
-                <button type="button" className={styles.ctrlBtn} onClick={togglePlayPause} disabled={!playerReady} aria-label={playerState === "playing" ? "일시정지" : "재생"} title="Space"><UiIcon name={playerState === "playing" ? "pause" : "play"} size={14} /><span>{playerState === "playing" ? "일시정지" : "재생"}</span></button>
+                <button type="button" className={styles.ctrlBtn} onClick={togglePlayPause} disabled={!playerReady} aria-label={playerState === "playing" ? "일시정지" : "재생"} title="Space"><UiIcon name={playerState === "playing" ? "pause" : "play"} size={18} /><span>{playerState === "playing" ? "일시정지" : "재생"}</span></button>
                 <button type="button" className={styles.ctrlBtn} onClick={() => skipSeconds(-10)} disabled={!playerReady} aria-label="10초 뒤로" title="J">−10초</button>
                 <button type="button" className={styles.ctrlBtn} onClick={() => skipSeconds(10)} disabled={!playerReady} aria-label="10초 앞으로" title="L">+10초</button>
                 <button type="button" className={styles.ctrlBtn} onClick={toggleMute} disabled={!playerReady} aria-label={isMuted ? "음소거 해제" : "음소거"} aria-pressed={isMuted} title="M"><UiIcon name={isMuted ? "volume-x" : "volume-2"} size={14} /></button>
                 <select className={styles.speedSelect} aria-label="재생 속도" value={playbackRate} disabled={!playerReady} onChange={(e) => changePlaybackRate(Number(e.target.value))}>{[0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map((rate) => <option key={rate} value={rate}>{rate}×</option>)}</select>
-                <output className={styles.elapsed} aria-label="재생 위치">{formatSecondsToMinute(elapsed)}</output>
-                {!isCompact && <span className={styles.hotkeyHint}>Space 재생 · J/L 10초 · M 음소거 · P PiP</span>}
+                <output className={styles.elapsed} aria-label="재생 위치" aria-live="off" title={formatSecondsToMinute(elapsed)}>{String(Math.floor(elapsed / 60)).padStart(2, "0")}:{String(elapsed % 60).padStart(2, "0")}</output>
+                {!isCompact && !isMobileViewport && <span className={styles.hotkeyHint}>Space 재생 · J/L 10초 · M 음소거{nativePiPSupported && " · P PiP"}</span>}
               </div>
               {playerError && <p className={styles.playerError} role="alert">{playerError}</p>}
               {process.env.NODE_ENV !== "production" && <details className={styles.debugPanel}><summary>재생 진단 · 개발 모드</summary><output aria-label="재생 진단">보기: {isPiPActive ? "OS PiP" : audioOnly ? "듣기" : isCompact ? "축소" : "전체"} · 기기: {isMobileViewport ? "모바일" : "PC"} · 상태: {playerState} · 위치: {elapsed}초 · 배속: {playbackRate} · OS PiP: {nativePiPSupported ? "지원" : "미지원"} · 전체화면: {isFullscreen ? "켜짐" : "꺼짐"}</output></details>}
@@ -1137,6 +1119,7 @@ export function SmartPlayerModal({
                         key={idx}
                         type="button"
                         className={styles.chapterChip}
+                        disabled={!playerReady}
                         onClick={() => seekTo(ch.seconds)}
                       >
                         <span className={styles.timeTag}>{ch.time}</span>
@@ -1189,6 +1172,7 @@ export function SmartPlayerModal({
                                 key={tIdx}
                                 type="button"
                                 className={styles.chapterChip}
+                                disabled={!playerReady}
                                 onClick={() => seekTo(ts.seconds)}
                                 style={{ padding: "3px 6px", fontSize: "0.72rem" }}
                               >
@@ -1238,7 +1222,7 @@ export function SmartPlayerModal({
             <div className={styles.pipVideoHeader}>
               <span title={video.title}>{video.title}</span>
               <a href={youtubeWatchUrl(ytVideoId, elapsed)} target="_blank" rel="noopener noreferrer" aria-label="YouTube 원본 보기" title="YouTube 원본 보기" onClick={pauseForOriginal}><UiIcon name="external-link" size={16} /></a>
-              <button type="button" onClick={restoreFullView} aria-label="CoffeeTide 화면으로 돌아가기" title="CoffeeTide 화면으로 돌아가기"><UiIcon name="pip-restore" size={16} /></button>
+              <button type="button" onClick={closeDocumentPiP} aria-label="CoffeeTide 화면으로 돌아가기" title="CoffeeTide 화면으로 돌아가기"><UiIcon name="pip-restore" size={16} /></button>
             </div>
             <iframe
               ref={pipIframeRef}
@@ -1292,11 +1276,7 @@ export function SmartPlayerModal({
             <button
               type="button"
               className={styles.audioModeAction}
-              onClick={() => {
-                closeDocumentPiP();
-                setIsMini(true);
-                window.focus();
-              }}
+              onClick={closeDocumentPiP}
               aria-label="CoffeeTide 화면으로 돌아가기"
               title="CoffeeTide 화면으로 돌아가기"
             >

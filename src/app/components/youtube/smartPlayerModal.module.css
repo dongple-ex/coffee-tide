@@ -411,11 +411,6 @@
   background: var(--card-hover);
 }
 
-.miniAudioContainer .audioModeCard {
-  border: 0;
-  box-shadow: none;
-}
-
 .miniContainer.miniAudioCollapsedContainer {
   right: -20px;
   bottom: -20px;
@@ -470,46 +465,30 @@
   z-index: 2;
   gap: 8px;
   min-height: 46px;
-  padding: 7px 8px;
+  padding: 4px 6px 4px 12px;
   background: var(--card-hover);
   border-bottom: 1px solid var(--border);
 }
 
-.miniBrandButton {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  padding: 2px 5px 2px 2px;
-  border: 1px solid transparent;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--text);
-  font: inherit;
-  font-size: 0.75rem;
-  font-weight: 800;
-  cursor: pointer;
-}
-
-.miniBrandButton:hover,
-.miniBrandButton:focus-visible {
-  border-color: var(--accent);
-  background: var(--accent-dim);
-  outline: none;
-}
-
-.miniBrandButton img {
-  flex: 0 0 auto;
+.miniHeader img {
   border-radius: 7px;
 }
 
 .miniTitle {
   min-width: 0;
-  font-size: 0.74rem;
-  color: var(--text-dim);
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.miniTitle small {
+  display: block;
+  margin-top: 2px;
+  color: var(--text-dim);
+  font-weight: 400;
 }
 
 .miniBody,
@@ -537,7 +516,7 @@
 }
 
 @media (max-width: 360px) {
-  .miniBrandButton span {
+  .headerActions a span {
     display: none;
   }
 
@@ -622,10 +601,10 @@
 }
 
 .playerControlsStrip {
+  container-type: inline-size;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  gap: 4px;
   margin-top: 10px;
   padding: 6px 10px;
   background: var(--card-hover);
@@ -637,8 +616,8 @@
 
 .modeToolbar {
   display: flex;
-  gap: 5px;
-  padding: 8px 12px;
+  gap: 6px;
+  padding: 6px 8px;
   flex-wrap: wrap;
   border-bottom: 1px solid var(--border);
   background: var(--card);
@@ -649,21 +628,31 @@
   align-items: center;
   justify-content: center;
   gap: 5px;
-  min-height: 36px;
+  min-height: 40px;
   padding: 6px 10px;
   border: 1px solid var(--border);
   border-radius: 7px;
   background: var(--card-hover);
-  color: var(--text-dim);
+  color: var(--text);
   font: inherit;
-  font-size: 0.75rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
 }
 
-.modeToolbar button[aria-pressed="true"] {
-  color: var(--accent);
-  border-color: var(--accent);
-  background: var(--accent-dim);
+.miniContainer .modeToolbar button {
+  flex: 1;
+  padding-inline: 4px;
+}
+
+@media (hover: hover) {
+  .modeToolbar button:hover,
+  .ctrlBtn:enabled:not(:first-child):hover {
+    color: var(--accent);
+    border-color: var(--accent);
+    background: var(--accent-dim);
+  }
 }
 
 .modeToolbar button:focus-visible,
@@ -685,15 +674,13 @@
   border-top: 1px solid var(--border);
   margin: 0;
   border-radius: 0;
-  justify-content: flex-start;
-  gap: 4px;
   padding: 8px;
 }
 
-.ctrlBtn { min-height: 34px; }
-.ctrlBtn:disabled { opacity: 0.45; cursor: default; }
+.ctrlBtn { min-width: 40px; min-height: 40px; justify-content: center; }
+.ctrlBtn:disabled, .speedSelect:disabled, .resumeBtn:disabled, .chapterChip:disabled { opacity: 0.45; cursor: default; }
 .speedSelect {
-  min-height: 34px;
+  min-height: 40px;
   max-width: 70px;
   border: 1px solid var(--border);
   border-radius: 6px;
@@ -703,21 +690,19 @@
   font-size: 0.75rem;
 }
 
-.elapsed { font-size: 0.7rem; color: var(--text-dim); white-space: nowrap; }
-.miniContainer .elapsed { margin-left: auto; }
-.miniAudioContainer .audioModeCard {
-  border-radius: 0;
-  padding: 10px 12px;
-  gap: 8px;
+.elapsed {
+  margin-left: auto;
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-dim);
+  white-space: nowrap;
 }
-.audioModeInfo strong { font-size: 0.8rem; }
 .audioModeInfo span { font-size: 0.75rem; color: var(--text-dim); }
 .headerActions { flex-shrink: 0; }
-.headerActionBtn, .closeBtn { width: 34px; height: 34px; text-decoration: none; }
+.headerActionBtn, .closeBtn { width: 40px; height: 40px; text-decoration: none; }
+.headerActions a { width: auto; min-width: 40px; padding: 0 6px; gap: 4px; font-size: 0.75rem; font-weight: 600; }
 .modalTitle { min-width: 0; flex: 1; max-width: none; margin-right: 12px; }
 .modalTitle span { overflow: hidden; text-overflow: ellipsis; }
-.miniBrandButton span { display: none; }
-.miniHeader { gap: 5px; }
 .playerError { font-size: 0.78rem; padding: 8px; color: var(--text); }
 .debugPanel { padding: 6px 10px; color: var(--text-dim); font-size: 0.7rem; }
 .debugPanel summary { cursor: pointer; }
@@ -737,11 +722,15 @@
   .modalContent { max-height: calc(100dvh - 12px); }
   .modalHeader { padding: 8px 10px; }
   .modalTitle { font-size: 0.82rem; }
-  .modeToolbar { padding: 7px 8px; gap: 4px; }
   .modeToolbar button { flex: 1; padding: 6px 5px; }
   .videoSection { padding: 8px; }
-  .ctrlBtn { min-height: 38px; }
-  .speedSelect { min-height: 38px; }
+}
+
+@media (max-width: 350px) {
+  .playerControlsStrip, .miniContainer .playerControlsStrip {
+    gap: 3px;
+    padding-inline: 4px;
+  }
 }
 
 .controlsLeft,
@@ -799,7 +788,7 @@
   transition: all 0.15s;
 }
 
-.ctrlBtn:hover {
+.ctrlBtn:first-child {
   background: var(--accent);
   color: var(--accent-contrast, #fff);
   border-color: var(--accent);
@@ -809,8 +798,21 @@
   color: var(--text-dim);
   font-size: 0.68rem;
   display: inline-flex;
+  flex-basis: 100%;
+  justify-content: flex-end;
   align-items: center;
   gap: 4px;
+}
+
+@container (max-width: 410px) {
+  .ctrlBtn:first-child span, .hotkeyHint { display: none; }
+  .ctrlBtn { padding: 3px 6px; }
+}
+
+@container (max-width: 325px) {
+  .ctrlBtn { padding-inline: 1px; font-size: 0.7rem; }
+  .speedSelect { max-width: 65px; padding-inline: 1px; font-size: 0.7rem; }
+  .elapsed { font-size: 0.7rem; }
 }
 
 .audioModeActive {
@@ -995,29 +997,6 @@
   color: var(--text-dim, #94a3b8);
   max-width: 320px;
   line-height: 1.45;
-}
-
-.pipPlaceholderBtn {
-  margin-top: 4px;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  background: var(--card-hover, #1e2238);
-  border: 1px solid var(--border, rgba(255, 255, 255, 0.15));
-  color: #fff;
-  padding: 8px 14px;
-  border-radius: 8px;
-  font-size: 0.78rem;
-  font-weight: 600;
-  cursor: pointer;
-  transition: all 0.15s ease;
-}
-
-.pipPlaceholderBtn:hover {
-  background: var(--accent);
-  color: var(--accent-contrast, #fff);
-  border-color: var(--accent);
-  transform: translateY(-1px);
 }
 
 .pipVideoContainer {
