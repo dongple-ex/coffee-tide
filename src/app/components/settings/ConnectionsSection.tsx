@@ -2,11 +2,9 @@
 
 import React, { useState } from "react";
 import { BrowserFolderInfo, BrowserFolderKind } from "@/lib/browser/localFolders";
-import { IMAP_MAIL_PROVIDER_IDS, ImapMailProviderId } from "@/lib/mail/imapMailProviders";
 import { ConnectionState, MailsResponse } from "@/lib/types/unified";
-import { GoogleIcon, NotionIcon, ObsidianIcon, OutlookIcon } from "../brandIcons";
+import { GoogleIcon, NotionIcon, ObsidianIcon } from "../brandIcons";
 import styles from "../../page.module.css";
-import { MailAccountCard } from "./MailAccountCard";
 import { TelegramConnectionCard } from "./TelegramConnectionCard";
 
 interface Props {
@@ -30,8 +28,7 @@ interface Props {
   onConnectPath: (route: string, path: string) => void;
   /** @returns 성공 여부 — 성공했을 때만 입력값을 비운다 */
   onConnectNotion: (token: string, dbId: string) => Promise<boolean>;
-  /** @returns 성공 여부 — 성공했을 때만 입력값을 비운다 */
-  onConnectMail: (provider: ImapMailProviderId, email: string, password: string) => Promise<boolean>;
+  onOpenMailbox: () => void;
   onAddLocalDocFolder: (path: string) => Promise<boolean>;
   onRemoveLocalDocFolder: (path: string) => void;
   onConnectBrowserFolder: (kind: BrowserFolderKind) => void;
@@ -59,7 +56,7 @@ export function ConnectionsSection({
   onDisconnect,
   onConnectPath,
   onConnectNotion,
-  onConnectMail,
+  onOpenMailbox,
   onAddLocalDocFolder,
   onRemoveLocalDocFolder,
   onConnectBrowserFolder,
@@ -128,47 +125,16 @@ export function ConnectionsSection({
         ) : <>
         <div className={styles.connCard}>
           <div className={styles.connHead}>
-            <OutlookIcon /> Outlook
-            <span
-              className={`${styles.connStatus} ${errors?.outlook ? styles.connErr : connections?.outlook ? styles.connOn : ""}`}
-            >
-              {errors?.outlook ? "재연동 필요" : connections?.outlook ? "연동됨" : "미연동"}
-            </span>
-          </div>
-          {connections?.outlook ? (
-            <>
-              {connections.outlookEmail && (
-                <p className={styles.connNote}>{connections.outlookEmail}</p>
-              )}
-              <button className={styles.btn} onClick={() => onDisconnect("outlook", "DELETE")}>
-                해제
-              </button>
-            </>
-          ) : (
-            <a className={styles.btn} href="/api/auth/outlook" style={{ textAlign: "center" }}>
-              연동하기
-            </a>
-          )}
-        </div>
-
-        <div className={styles.connCard}>
-          <div className={styles.connHead}>
             <GoogleIcon /> Google
             <span
-              className={`${styles.connStatus} ${errors?.google ? styles.connErr : connections?.google ? styles.connOn : ""}`}
+              className={`${styles.connStatus} ${connections.mock ? "" : errors?.google ? styles.connErr : connections.google ? styles.connOn : ""}`}
             >
-              {errors?.google ? "재연동 필요" : connections?.google ? "연동됨" : "미연동"}
+              {connections.mock ? "샘플 데이터" : errors?.google ? "재연동 필요" : connections.google ? "연동됨" : "미연동"}
             </span>
           </div>
-          {connections?.google ? (
-            <button className={styles.btn} onClick={() => onDisconnect("google/signin", "DELETE")}>
-              해제
-            </button>
-          ) : (
-            <a className={styles.btn} href="/api/auth/google/signin" style={{ textAlign: "center" }}>
-              연동하기
-            </a>
-          )}
+          <button type="button" className={styles.btn} onClick={onOpenMailbox}>
+            메일함에서 계정 관리
+          </button>
           <div className={styles.googleConnectionSettings}>
             <div className={styles.googleConnectionSettingsTitle}>Google 연동 기능</div>
             <div className={styles.settingToggleList}>
@@ -216,19 +182,6 @@ export function ConnectionsSection({
             </div>
           </div>
         </div>
-
-        {IMAP_MAIL_PROVIDER_IDS.map((provider) => (
-          <MailAccountCard
-            key={provider}
-            provider={provider}
-            mock={connections?.mock}
-            connected={Boolean(connections?.[provider])}
-            email={provider === "naver" ? connections?.naverEmail : connections?.kakaoEmail}
-            error={errors?.[provider]}
-            onConnect={onConnectMail}
-            onDisconnect={(target) => onDisconnect(`mail/${target}`)}
-          />
-        ))}
 
         <div className={styles.connCard}>
           <div className={styles.connHead}>

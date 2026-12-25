@@ -416,6 +416,8 @@ export default function Home() {
   const [serverMails, setServerMails] = useState<UnifiedData[]>([]);
   const [mailLoaded, setMailLoaded] = useState(false);
   const [connections, setConnections] = useState<ConnectionState | null>(null);
+  const [connectingMail, setConnectingMail] = useState<ImapMailProviderId | null>(null);
+  const [disconnectingMail, setDisconnectingMail] = useState<string | null>(null);
   const youtubeSubscriptionKey = connections?.google
     ? subscriptionStorageKey(userScope, connections.googleEmail)
     : undefined;
@@ -1621,6 +1623,7 @@ export default function Home() {
   // ── 서버 동기화 ──────────────────────────────
   const mailRequestIdRef = useRef(0);
   const mailChangeRef = useRef(0);
+  const mailDisconnectRef = useRef(false);
   const lastDiagnosedMailRequestRef = useRef(0);
   const mailLimitRef = useRef(fetchLimit);
   const pendingMailRef = useRef<{
@@ -3522,6 +3525,14 @@ export default function Home() {
   }
 
   async function disconnect(route: string, method: "POST" | "DELETE" = "POST") {
+    const mailbox = route.startsWith("mail/") || route === "google/signin" || route === "outlook";
+    if (mailbox) {
+      if (mailDisconnectRef.current) {
+        return;
+      }
+      mailDisconnectRef.current = true;
+      setDisconnectingMail(route);
+    }
     try {
       const res = await fetch(`/api/auth/${route}`, {
         method,
@@ -3532,17 +3543,23 @@ export default function Home() {
         showToast("연결을 해제하지 못했습니다. 잠시 후 다시 시도해 주세요.");
         return;
       }
+      if (route === "google/signin") {
+        if (youtubeSubscriptionKey) {
+          saveSubscriptions(youtubeSubscriptionKey, null);
+        }
+        setConnections((current) => current ? { ...current, google: false, googleEmail: undefined } : current);
+      }
+      mailChangeRef.current++;
+      showToast("연결을 풀어뒀어요. 언제든 다시 부르세요.");
+      await fetchMails(true);
     } catch {
       showToast("연결 해제 결과를 확인하지 못했습니다. 네트워크를 확인하고 다시 시도해 주세요.");
-      return;
+    } finally {
+      if (mailbox) {
+        mailDisconnectRef.current = false;
+        setDisconnectingMail(null);
+      }
     }
-    if (route === "google/signin") {
-      if (youtubeSubscriptionKey) saveSubscriptions(youtubeSubscriptionKey, null);
-      setConnections((current) => current ? { ...current, google: false, googleEmail: undefined } : current);
-    }
-    mailChangeRef.current++;
-    showToast("연결을 풀어뒀어요. 언제든 다시 부르세요.");
-    void fetchMails(true);
   }
 
   /** @returns 성공 여부 — 호출부(ConnectionsSection)가 입력값 초기화를 결정한다 */
@@ -3570,17 +3587,35 @@ export default function Home() {
     password: string
   ): Promise<boolean> {
     const label = IMAP_MAIL_PROVIDERS[provider].label;
-    const res = await fetch(`/api/auth/mail/${provider}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "connect", email, password }),
-    });
-    const json = (await res.json().catch(() => ({}))) as { error?: string };
-    if (!res.ok) {
-      showToast(json.error ?? `앗, ${label} 연결이 잘 안 됐어요. 잠시 후 다시 시도해 주세요.`);
+    let result: { success?: boolean; email?: string; error?: string };
+    setConnectingMail(provider);
+    try {
+      const res = await fetch(`/api/auth/mail/${provider}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "connect", email, password }),
+      });
+      result = await res.json();
+      if (!res.ok || result?.success !== true || typeof result.email !== "string" || !result.email.trim()) {
+        showToast(typeof result?.error === "string" && result.error ? result.error : `${label} 연결 결과를 확인하지 못했습니다. 다시 시도해 주세요.`);
+        return false;
+      }
+    } catch {
+      showToast(`${label} 연결 결과를 확인하지 못했습니다. 네트워크를 확인하고 다시 시도해 주세요.`);
       return false;
+    } finally {
+      setConnectingMail(null);
     }
     mailChangeRef.current++;
+    setConnections((current) => current ? { ...current, [provider]: true, [`${provider}Email`]: result.email } : current);
+    setErrors((previous) => {
+      if (!previous?.[provider]) {
+        return previous;
+      }
+      const next = { ...previous };
+      delete next[provider];
+      return Object.keys(next).length ? next : undefined;
+    });
     showToast(`${label} 연결 완료! 받은 메일을 챙겨올게요.`);
     void fetchMails(true);
     return true;
@@ -4925,6 +4960,8 @@ export default function Home() {
           onRetrySync={retrySync}
           connections={connections}
           loadingMails={loadingMails}
+          connectingMail={connectingMail}
+          disconnectingMail={disconnectingMail}
           errors={errors}
           fsaSupported={fsaSupported}
           browserObsidian={browserObsidian}

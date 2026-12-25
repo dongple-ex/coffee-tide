@@ -6,12 +6,14 @@ import { AppShortcut } from "@/lib/types/appShortcut";
 import { CommuteConfig, CommuteTimetable } from "@/lib/types/commute";
 import { ConnectionState } from "@/lib/types/unified";
 import { BrowserFolderInfo, BrowserFolderKind } from "@/lib/browser/localFolders";
-import type { ImapMailProviderId } from "@/lib/mail/imapMailProviders";
+import { IMAP_MAIL_PROVIDERS, type ImapMailProviderId } from "@/lib/mail/imapMailProviders";
 import { CopilotUserConfig } from "@/lib/ai/harness";
 import type { DataStorageStatus } from "@/lib/types/storage";
 import { CopilotCustomSection } from "./settings/CopilotCustomSection";
 import { AutomationRulesSection } from "./settings/AutomationRulesSection";
 import { ConnectionsSection } from "./settings/ConnectionsSection";
+import { MailboxSection } from "./settings/MailboxSection";
+import { MailAccountCard } from "./settings/MailAccountCard";
 import { CommuteSection } from "./settings/CommuteSection";
 import { NotificationSection } from "./settings/NotificationSection";
 import { ShortcutsSection } from "./settings/ShortcutsSection";
@@ -91,6 +93,8 @@ export interface SettingsModalProps {
   onRetrySync?: () => void;
   connections: ConnectionState | null;
   loadingMails?: boolean;
+  connectingMail?: ImapMailProviderId | null;
+  disconnectingMail?: string | null;
   errors?: Partial<Record<string, string>>;
   fsaSupported: boolean;
   browserObsidian?: BrowserFolderInfo;
@@ -110,10 +114,11 @@ export interface SettingsModalProps {
   initialTab?: SettingsTab;
 }
 
-type SettingsTab = "general" | "connections" | "ai" | "lifestyle" | "tools";
+type SettingsTab = "general" | "mailbox" | "connections" | "ai" | "lifestyle" | "tools";
 
 const SETTINGS_TABS: Array<{ id: SettingsTab; label: string; icon: string }> = [
   { id: "general", label: "일반", icon: "⚙️" },
+  { id: "mailbox", label: "메일함", icon: "📬" },
   { id: "connections", label: "서비스 연동", icon: "🔌" },
   { id: "ai", label: "AI·자동화", icon: "🤖" },
   { id: "lifestyle", label: "알림·일상", icon: "🌤️" },
@@ -184,6 +189,8 @@ export function SettingsModal({
   onRetrySync,
   connections,
   loadingMails,
+  connectingMail,
+  disconnectingMail,
   errors,
   fsaSupported,
   browserObsidian,
@@ -203,6 +210,8 @@ export function SettingsModal({
   initialTab = "general",
 }: SettingsModalProps) {
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
+  const [imapProvider, setImapProvider] = useState<ImapMailProviderId | null>(null);
+  const previousImap = useRef<ImapMailProviderId | null>(null);
   const settingsTabBarRef = useRef<HTMLDivElement>(null);
   const [accountDeleteBusy, setAccountDeleteBusy] = useState(false);
   const [showWhatsNew, setShowWhatsNew] = useState(false);
@@ -211,7 +220,35 @@ export function SettingsModal({
 
   const selectSettingsTab = useCallback((tab: SettingsTab) => {
     setActiveTab(tab);
-  }, []);
+    connPanelRef.current?.scrollTo({ top: 0 });
+  }, [connPanelRef]);
+
+  useEffect(() => {
+    const panel = connPanelRef.current;
+    const previous = previousImap.current;
+    previousImap.current = imapProvider;
+    if (imapProvider) {
+      panel?.focus();
+      const handleImapKeyDown = (event: KeyboardEvent) => {
+        if (event.key === "Escape" && !event.isComposing) {
+          event.preventDefault();
+          event.stopPropagation();
+          setImapProvider(null);
+        } else if (event.key === "Tab" && panel && !panel.contains(document.activeElement)) {
+          event.preventDefault();
+          event.stopPropagation();
+          const controls = panel.querySelectorAll<HTMLElement>("button:enabled, input:enabled");
+          controls[event.shiftKey ? controls.length - 1 : 0]?.focus();
+        }
+      };
+      window.addEventListener("keydown", handleImapKeyDown, true);
+      return () => window.removeEventListener("keydown", handleImapKeyDown, true);
+    }
+    if (previous) {
+      const action = panel?.querySelector<HTMLElement>(`[data-mailbox="${previous}"] button:enabled`);
+      (action ?? panel?.querySelector<HTMLElement>("#settings-tab-mailbox"))?.focus();
+    }
+  }, [connPanelRef, imapProvider]);
 
   const handlePrevTab = useCallback(() => {
     const currentIndex = SETTINGS_TABS.findIndex((tab) => tab.id === activeTab);
@@ -232,7 +269,7 @@ export function SettingsModal({
 
     const centeredLeft = activeButton.offsetLeft - (tabBar.clientWidth - activeButton.offsetWidth) / 2;
     tabBar.scrollTo({ left: Math.max(0, centeredLeft), behavior: "smooth" });
-  }, [activeTab]);
+  }, [activeTab, imapProvider]);
 
   const handleSettingsTabWheel = useCallback((e: React.WheelEvent<HTMLDivElement>) => {
     const tabBar = settingsTabBarRef.current;
@@ -288,7 +325,38 @@ export function SettingsModal({
     rawLocalStorageEnabled: rawEnabled,
   };
 
-  const displayEmail = accountEmail || connections?.googleEmail || connections?.outlookEmail || "게스트";
+  const displayEmail = accountEmail || (connections?.mock ? "샘플 모드" : connections?.googleEmail || connections?.outlookEmail || "게스트");
+
+  if (imapProvider && connections && !connections.mock) {
+    const backToMailbox = () => setImapProvider(null);
+    return (
+      <div className={styles.overlay} onClick={backToMailbox}>
+        <div
+          ref={connPanelRef}
+          tabIndex={-1}
+          className={`${styles.modal} ${styles.imapPanel}`}
+          onClick={(event) => event.stopPropagation()}
+          role="dialog"
+          aria-modal="true"
+          aria-label={`${IMAP_MAIL_PROVIDERS[imapProvider].label} IMAP 설정`}
+        >
+          <button type="button" className={styles.mailboxBack} onClick={backToMailbox}>
+            <span aria-hidden="true">←</span> 메일함으로 돌아가기
+          </button>
+          <MailAccountCard
+            key={connections[`${imapProvider}Email`] ?? imapProvider}
+            provider={imapProvider}
+            connected={connections[imapProvider]}
+            email={connections[`${imapProvider}Email`]}
+            error={errors?.[imapProvider]}
+            onConnect={onConnectMail}
+            onConnected={backToMailbox}
+            onDisconnect={(target) => onDisconnect(`mail/${target}`)}
+          />
+        </div>
+      </div>
+    );
+  }
 
   if (showWhatsNew) {
     return (
@@ -426,6 +494,20 @@ export function SettingsModal({
           </div>
         </div>
 
+        {activeTab === "mailbox" && (
+          <div id="settings-panel-mailbox" role="tabpanel" aria-labelledby="settings-tab-mailbox" className={styles.settingsTabPanel}>
+            <MailboxSection
+              connections={connections}
+              loadingMails={loadingMails}
+              connectingMail={connectingMail}
+              disconnectingMail={disconnectingMail}
+              errors={errors}
+              onOpenImap={setImapProvider}
+              onDisconnect={onDisconnect}
+            />
+          </div>
+        )}
+
         {/* 🔌 1. 서비스 연동 탭 */}
         {activeTab === "connections" && (
           <div id="settings-panel-connections" role="tabpanel" aria-labelledby="settings-tab-connections" className={styles.settingsTabPanel}>
@@ -447,7 +529,10 @@ export function SettingsModal({
               onDisconnect={onDisconnect}
               onConnectPath={onConnectPath}
               onConnectNotion={onConnectNotion}
-              onConnectMail={onConnectMail}
+              onOpenMailbox={() => {
+                selectSettingsTab("mailbox");
+                settingsTabBarRef.current?.querySelector<HTMLElement>("#settings-tab-mailbox")?.focus();
+              }}
               onAddLocalDocFolder={onAddLocalDocFolder}
               onRemoveLocalDocFolder={onRemoveLocalDocFolder}
               onConnectBrowserFolder={onConnectBrowserFolder}

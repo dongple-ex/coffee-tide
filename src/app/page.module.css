@@ -1929,6 +1929,187 @@
   color: var(--danger);
 }
 
+.mailboxList {
+  list-style: none;
+  margin: 14px 0;
+  padding: 0;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+}
+
+.mailboxList li {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 16px;
+}
+
+.mailboxList li + li {
+  border-top: 1px solid var(--border);
+}
+
+.mailboxIcon {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  background: var(--card);
+  border: 1px solid var(--border);
+}
+
+.mailboxInfo {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.mailboxName {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  font-size: 0.92rem;
+}
+
+.mailboxName .connStatus {
+  margin-left: 0;
+}
+
+.mailboxActions {
+  display: flex;
+  gap: 6px;
+}
+
+.mailboxList .btn,
+.mailboxBack {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 40px;
+  text-decoration: none;
+}
+
+.mailboxList .btn {
+  min-width: 86px;
+  background: var(--card);
+}
+
+.mailboxList .btn[aria-disabled="true"] {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.mailboxNote,
+.mailboxInfo p,
+.imapSettings p {
+  font-size: 0.8rem;
+  line-height: 1.6;
+  color: var(--text-dim);
+  overflow-wrap: anywhere;
+  word-break: keep-all;
+}
+
+.mailboxInfo p {
+  margin-top: 3px;
+}
+
+.mailboxInfo .mailboxError,
+.imapSettings .mailboxError {
+  color: var(--danger);
+}
+
+.modal.imapPanel {
+  width: min(480px, 100%);
+  max-height: calc(100dvh - 40px);
+}
+
+.mailboxBack {
+  border: 0;
+  background: none;
+  color: var(--text-dim);
+  font-size: 0.84rem;
+  margin-bottom: 8px;
+}
+
+.mailboxBack:hover {
+  color: var(--accent);
+}
+
+.imapSettings,
+.imapSettings form,
+.imapSettings label {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+
+.imapSettings h2 {
+  font-size: 1.08rem;
+  word-break: keep-all;
+  text-wrap: balance;
+}
+
+.imapSettings .connStatus {
+  white-space: nowrap;
+}
+
+.imapSettings label {
+  gap: 6px;
+  font-size: 0.86rem;
+  font-weight: 600;
+}
+
+.imapSettings .input,
+.imapSettings .btn {
+  min-height: 44px;
+}
+
+.imapGuide {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 14px;
+  font-size: 0.85rem;
+}
+
+.imapGuide p {
+  margin-top: 5px;
+}
+
+@media (max-width: 540px) {
+  .mailboxList li {
+    gap: 8px;
+    padding: 14px 10px;
+  }
+
+  .mailboxIcon {
+    background: none;
+    border: 0;
+    width: 24px;
+  }
+
+  .mailboxName {
+    font-size: 0.85rem;
+  }
+
+  .mailboxActions {
+    flex-direction: column;
+  }
+
+  .mailboxList .btn {
+    min-width: 64px;
+    padding: 8px;
+    font-size: 0.8rem;
+  }
+
+  .imapSettings .input {
+    font-size: 16px;
+  }
+}
+
 .connRow {
   display: flex;
   gap: 6px;
