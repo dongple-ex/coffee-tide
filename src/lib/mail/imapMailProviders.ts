@@ -33,7 +33,7 @@ export const IMAP_MAIL_PROVIDERS: Record<ImapMailProviderId, ImapMailProviderPre
     loginFormats: ["local", "address"],
     webUrl: "https://mail.naver.com/",
     setupNote:
-      "네이버 메일 환경설정 → POP3/IMAP 설정에서 IMAP/SMTP를 '사용함'으로 바꿔 주세요. 2단계 인증을 쓰면 네이버 보안설정에서 만든 애플리케이션 비밀번호를 입력합니다.",
+      "PC에서 네이버ID 보안설정의 2단계 인증을 켜고 애플리케이션 비밀번호를 발급받으세요. 메일 환경설정 → POP3/IMAP 설정에서 IMAP/SMTP를 ‘사용함’으로 저장하세요.",
   },
   kakao: {
     id: "kakao",
@@ -44,7 +44,7 @@ export const IMAP_MAIL_PROVIDERS: Record<ImapMailProviderId, ImapMailProviderPre
     loginFormats: ["address", "local"],
     webUrl: "https://mail.kakao.com/",
     setupNote:
-      "카카오메일 환경설정 → IMAP/POP3에서 IMAP을 '사용'으로 바꿔 주세요. 비밀번호 칸에는 카카오계정 2단계 인증 화면에서 만든 앱 비밀번호를 입력합니다.",
+      "카카오계정 → 계정 보안에서 2단계 인증을 켜고 앱 비밀번호를 발급받으세요. 카카오메일 환경설정 → IMAP/POP3에서 IMAP을 ‘사용함’으로 저장하세요.",
   },
 };
 

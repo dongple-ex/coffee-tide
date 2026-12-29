@@ -20,11 +20,17 @@ describe("MailAccountCard", () => {
     const html = render();
 
     expect(html).toContain("네이버 메일");
+    expect(html).toContain("네이버 메일 IMAP 설정");
+    expect(html).toContain("imap.naver.com");
+    expect(html).toContain("993");
+    expect(html).not.toContain("카카오메일");
     expect(html).toContain("미연동");
     expect(html).toContain('aria-label="네이버 메일 주소"');
     expect(html).toContain('type="password"');
     expect(html).toContain("아이디 또는 아이디@naver.com");
     expect(html).toContain("IMAP/SMTP");
+    expect(html).toContain("2단계 인증을 켜고");
+    expect(html).toContain("애플리케이션 비밀번호");
     expect(html).not.toContain("해제");
   });
 
@@ -32,7 +38,11 @@ describe("MailAccountCard", () => {
     const html = render({ provider: "kakao" });
 
     expect(html).toContain("카카오메일");
+    expect(html).toContain("카카오메일 IMAP 설정");
+    expect(html).toContain("imap.kakao.com");
+    expect(html).not.toContain("네이버 메일");
     expect(html).toContain("아이디 또는 아이디@kakao.com");
+    expect(html).toContain("2단계 인증을 켜고");
     expect(html).toContain("앱 비밀번호");
   });
 
@@ -50,6 +60,7 @@ describe("MailAccountCard", () => {
 
     expect(html).toContain("확인 필요");
     expect(html).toContain("saved@example.invalid");
+    expect(html).toContain('value="saved@example.invalid"');
     expect(html).toContain("해제");
     expect(html).toContain('type="password"');
     expect(html).toContain("재연동");

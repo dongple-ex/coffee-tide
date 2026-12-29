@@ -2,17 +2,18 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import { expect, it, vi } from "vitest";
+import { IMAP_MAIL_PROVIDERS, type ImapMailProviderId } from "@/lib/mail/imapMailProviders";
 
 const source = ts.createSourceFile("page.tsx", readFileSync(new URL("./page.tsx", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const declarations: string[] = [];
 let diagnosis = "";
 function visit(node: ts.Node) {
   if (ts.isVariableStatement(node) && node.declarationList.declarations.some(declaration =>
-    ["mailRequestIdRef", "lastDiagnosedMailRequestRef", "mailChangeRef", "mailLimitRef", "pendingMailRef", "collectMails", "fetchMails", "enterDashboard", "finishGoogleIdSignIn", "stopMailSync"].includes(declaration.name.getText(source))
+    ["mailRequestIdRef", "lastDiagnosedMailRequestRef", "mailChangeRef", "mailDisconnectRef", "mailLimitRef", "pendingMailRef", "collectMails", "fetchMails", "enterDashboard", "finishGoogleIdSignIn", "stopMailSync"].includes(declaration.name.getText(source))
   )) {
     declarations.push(node.getText(source));
   }
-  if (ts.isFunctionDeclaration(node) && node.name?.text === "disconnect") {
+  if (ts.isFunctionDeclaration(node) && (node.name?.text === "disconnect" || node.name?.text === "connectMail")) {
     declarations.push(node.getText(source));
   }
   if (ts.isIfStatement(node) && node.expression.getText(source).startsWith("json.connections")) {
@@ -31,15 +32,17 @@ const code = ts.transpileModule(`${declarations.join("\n")}\nfunction diagnose(j
 function fixture() {
   const context = {
     useCallback: (fn: unknown) => fn, useRef: (current: number) => ({ current }),
-    fetch: vi.fn(), fetchLimit: 20, showToast: vi.fn(), AbortController,
+    fetch: vi.fn(), fetchLimit: 20, showToast: vi.fn(), AbortController, IMAP_MAIL_PROVIDERS,
+    setConnectingMail: vi.fn(), setDisconnectingMail: vi.fn(),
     setAuthUserEmail: vi.fn(), setAuthBusy: vi.fn(),
     setPhase: vi.fn(), setSessionExpired: vi.fn(), setFetchFailed: vi.fn(),
     setMailLoaded: vi.fn(), setConnections: vi.fn(), setServerMails: vi.fn(), setErrors: vi.fn(), setAiError: vi.fn(), setDismissed: vi.fn(),
   };
-  const page = runInNewContext(`${code}\n({ fetchMails, disconnect, diagnose, finishGoogleIdSignIn, stopMailSync })`, context) as {
+  const page = runInNewContext(`${code}\n({ fetchMails, connectMail, disconnect, diagnose, finishGoogleIdSignIn, stopMailSync })`, context) as {
     fetchMails: (silent?: boolean, limit?: number) => Promise<unknown>;
     finishGoogleIdSignIn: (email: string) => Promise<void>;
     stopMailSync: () => void;
+    connectMail: (provider: ImapMailProviderId, email: string, password: string) => Promise<boolean>;
     disconnect: (route: string) => Promise<void>;
     diagnose: (json: object, mailChange?: number) => void;
   };
@@ -47,6 +50,41 @@ function fixture() {
 }
 
 const data = { mails: [{ id: "fresh" }], connections: { naver: false } };
+
+it.each(["network", "invalid-json", "rejected", "missing-email"])("IMAP 추가 실패(%s) 시 화면을 닫거나 재수집하지 않는다", async failure => {
+  const page = fixture();
+  if (failure === "network") {
+    page.fetch.mockRejectedValueOnce(new TypeError("offline"));
+  } else if (failure === "invalid-json") {
+    page.fetch.mockResolvedValueOnce(new Response("invalid"));
+  } else if (failure === "rejected") {
+    page.fetch.mockResolvedValueOnce(Response.json({ error: "권한 확인 필요" }, { status: 401 }));
+  } else {
+    page.fetch.mockResolvedValueOnce(Response.json({ success: true }));
+  }
+  await expect(page.connectMail("naver", "demo", crypto.randomUUID())).resolves.toBe(false);
+  expect(page.setConnectingMail.mock.calls).toEqual([["naver"], [null]]);
+  expect(page.fetch).toHaveBeenCalledOnce();
+  expect(page.setConnections).not.toHaveBeenCalled();
+  expect(page.showToast).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(failure === "rejected" ? "권한 확인 필요" : "확인"));
+});
+
+it.each(["naver", "kakao"] as const)("서버에서 %s 추가를 확인하면 정규화된 주소를 표시하고 다시 수집한다", async provider => {
+  const page = fixture();
+  const email = `demo@${provider}.com`;
+  const password = crypto.randomUUID();
+  const current = { [provider]: true, [`${provider}Email`]: email };
+  page.fetch.mockResolvedValueOnce(Response.json({ success: true, email }))
+    .mockResolvedValueOnce(Response.json({ ...data, connections: current }));
+  await expect(page.connectMail(provider, "demo", password)).resolves.toBe(true);
+  expect(page.setConnectingMail.mock.calls).toEqual([[provider], [null]]);
+  expect(page.fetch).toHaveBeenNthCalledWith(1, `/api/auth/mail/${provider}`, expect.objectContaining({
+    method: "POST", body: JSON.stringify({ action: "connect", email: "demo", password }),
+  }));
+  expect(page.setConnections.mock.calls[0][0]({ google: true })).toEqual({ google: true, ...current });
+  expect(page.setErrors.mock.calls[0][0]({ [provider]: "이전 오류", llm: "유지" })).toEqual({ llm: "유지" });
+  expect(page.fetch).toHaveBeenNthCalledWith(2, "/api/mails?limit=20", { signal: expect.any(AbortSignal) });
+});
 
 it("로그인 성공 후 수집이 끝나지 않아도 대시보드를 연다", async () => {
   const page = fixture();
@@ -136,6 +174,7 @@ it.each(["http", "network"])("해제 요청 실패(%s) 시 재시도만 안내�
     page.fetch.mockRejectedValueOnce(new TypeError("offline"));
   }
   await page.disconnect("mail/naver");
+  expect(page.setDisconnectingMail.mock.calls).toEqual([["mail/naver"], [null]]);
   expect(page.fetch).toHaveBeenCalledOnce();
   expect(page.showToast).toHaveBeenCalledOnce();
   expect(page.showToast).toHaveBeenCalledWith(expect.stringContaining("다시 시도"));
@@ -147,6 +186,31 @@ it("해제에 성공하면 완료를 알리고 메일을 다시 수집한다", a
   await page.disconnect("mail/kakao");
   expect(page.showToast).toHaveBeenCalledWith(expect.stringContaining("연결을 풀어"));
   expect(page.fetch).toHaveBeenNthCalledWith(2, "/api/mails?limit=20", { signal: expect.any(AbortSignal) });
+});
+
+it("메일함 해제 후 계정 상태를 다시 확인할 때까지 중복 작업을 막는다", async () => {
+  const page = fixture();
+  const refresh = Promise.withResolvers<Response>();
+  page.fetch.mockResolvedValueOnce(Response.json({ success: true })).mockReturnValueOnce(refresh.promise);
+  const pending = page.disconnect("mail/kakao");
+  await vi.waitFor(() => expect(page.fetch).toHaveBeenCalledTimes(2));
+  expect(page.setDisconnectingMail.mock.calls).toEqual([["mail/kakao"]]);
+  refresh.resolve(Response.json({ mails: [], connections: { kakao: false } }));
+  await pending;
+  expect(page.setDisconnectingMail.mock.calls).toEqual([["mail/kakao"], [null]]);
+});
+
+it("화면이 갱신되기 전 해제를 연속 호출해도 한 번만 전송하고 실패 후 재시도를 허용한다", async () => {
+  const page = fixture();
+  const pending = Promise.withResolvers<Response>();
+  page.fetch.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(new Response(null, { status: 503 }));
+  const first = page.disconnect("mail/naver");
+  const duplicate = page.disconnect("mail/naver");
+  expect(page.fetch).toHaveBeenCalledOnce();
+  pending.resolve(new Response(null, { status: 503 }));
+  await Promise.all([first, duplicate]);
+  await page.disconnect("mail/naver");
+  expect(page.fetch).toHaveBeenCalledTimes(2);
 });
 
 it.each(["401", "json", "network"])("늦은 이전 요청(%s)이 새 메일과 연결 상태를 바꾸지 않는다", async step => {
