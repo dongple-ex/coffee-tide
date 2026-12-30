@@ -116,7 +116,7 @@ if (!gotLock) {
     const position = clampPosition(prefs.position || { x: display.workArea.x + display.workArea.width - WIDTH - 24, y: display.workArea.y + display.workArea.height - HEIGHT - 24 }, display.workArea, WIDTH, HEIGHT);
     win = new BrowserWindow({
       ...position, width: WIDTH, height: HEIGHT,
-      title: 'CoffeeTide Barista', frame: false, transparent: true,
+      title: 'CoffeeTide Barista', icon: path.join(__dirname, 'icon.ico'), frame: false, transparent: true,
       backgroundColor: '#00000000', hasShadow: false, thickFrame: false,
       alwaysOnTop: true, resizable: false, maximizable: false, fullscreenable: false,
       skipTaskbar: false, show: false,
