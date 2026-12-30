@@ -98,6 +98,25 @@ node desktop/scripts/cli-ai-smoke.cjs --live
 
 ## 검증 및 패키징
 
+### Rust·Tauri 로컬 빌드
+
+Tauri 버전은 창, 시스템 트레이, 왼쪽 Shift 호출, 브라우저 창 제어를 Rust로 처리합니다. 기존 HTML·CSS·JavaScript 화면과 웹 페어링 및 Claude Code·Codex CLI 연결 모듈을 사용합니다. 패키지에는 웹 연결 및 CLI 모듈용 Node.js가 포함됩니다.
+
+Windows x64에서 [Tauri 사전 요구 사항](https://v2.tauri.app/start/prerequisites/#windows)의 MSVC C++ 빌드 도구, Windows SDK, WebView2, Rust MSVC 도구 체인을 준비합니다.
+
+```powershell
+npm run desktop:install
+npm --prefix desktop run test:rust
+npm --prefix desktop run start:tauri
+npm --prefix desktop run package:tauri
+```
+
+개발 앱은 기본값으로 `http://localhost:3000`을 열며 빌드한 설치본은 운영 웹 주소를 엽니다. `COFFEETIDE_URL`로 연결할 웹 주소를 설정할 수 있습니다. Tauri 앱의 첫 설정 저장 시 기존 바리스타의 외형, 창 위치, CLI 설정을 별도 앱 데이터 폴더의 `preferences.json`에 기록합니다.
+
+Windows 설치 파일은 `desktop/src-tauri/target/release/bundle/nsis/`에서 확인할 수 있습니다. 서명이 없는 새 빌드는 Smart App Control이 켜진 PC에서 차단될 수 있습니다. 페어링 포트가 같으므로 같은 PC에서 두 버전을 실행할 때는 먼저 실행한 바리스타를 종료합니다.
+
+### Electron 실행본
+
 ```powershell
 npm run desktop:test
 npm --prefix desktop run smoke
