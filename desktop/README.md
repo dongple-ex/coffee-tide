@@ -1,6 +1,6 @@
 # CoffeeTide 데스크톱 바리스타 (Windows)
 
-> 문서 갱신: 2026-10-02, 웹 릴리스 v1.2.9 · 데스크톱 소스 v0.1.3 · Windows 배포 ZIP v0.1.1. 직접 대화창·계정 표시·모델 목록 조회는 데스크톱 소스 v0.1.2부터, 추론 수준·비용 안내와 Codex 권장 기본값은 v0.1.3부터 지원하며 기존 ZIP에는 포함되지 않습니다. 웹 모델 목록 자동 조회에는 새 소스로 실행한 앱이 필요합니다. 웹 미니카드와의 차이는 [doc/20-desktop-barista-mini-card.md](../doc/20-desktop-barista-mini-card.md), CLI 연결과 검증은 [22 구현서](../doc/22-terminal-ai-connector-implementation.md)를 참조하세요.
+> 문서 갱신: 2026-10-02, 웹 릴리스 v1.2.9 · 데스크톱 소스 v0.1.3 · Windows 배포 ZIP v0.1.3(Tauri). 직접 대화창·계정 표시·모델 목록 조회는 데스크톱 소스 v0.1.2부터, 추론 수준·비용 안내와 Codex 권장 기본값은 v0.1.3부터 지원하며 현재 배포 ZIP에 포함되어 있습니다. 웹 모델 목록 자동 조회에도 v0.1.2 이상의 앱이 필요합니다. 웹 미니카드와의 차이는 [doc/20-desktop-barista-mini-card.md](../doc/20-desktop-barista-mini-card.md), CLI 연결과 검증은 [22 구현서](../doc/22-terminal-ai-connector-implementation.md)를 참조하세요.
 
 투명 배경·테두리 없는 별도 창으로 캐릭터를 다른 앱 위에 표시합니다.
 캐릭터를 드래그해 이동하고, 빈 배경은 아래 앱을 클릭할 수 있습니다.
@@ -108,7 +108,7 @@ npm run desktop:package
 smoke는 별도 프로필과 임시 포트를 사용하며 실제 사용자 설정을 바꾸지 않습니다.
 패키지는 서명되지 않은 개발 빌드입니다. 검증 PC의 Windows 앱 제어 정책에서 배포 EXE 실행을 차단해 패키지 자체의 실행 검증은 미완료입니다. 개발용 Electron 스모크와 패키지 소스·버전·네이티브 파일 대조는 통과했습니다.
 
-Windows v0.1.1 배포 ZIP은 GitHub Release `barista-v0.1.1`에 보관합니다. 웹의 `/download/CoffeeTideBarista.zip`은 해당 릴리스의 파일로 임시 리다이렉트하며, ZIP 자체는 Git/Vercel 소스에 포함하지 않습니다.
+Windows v0.1.3 배포 ZIP은 Tauri 앱이며 GitHub Release `barista-v0.1.3`에 보관합니다. 압축을 모두 푼 뒤 `coffeetide-barista.exe`를 실행합니다. 웹의 `/download/CoffeeTideBarista.zip`은 해당 릴리스의 파일로 임시 리다이렉트하며, ZIP 자체는 Git/Vercel 소스에 포함하지 않습니다.
 
 PowerShell에서 읽는 `native/` 스크립트는 `app.asar.unpacked/native/`에 배치합니다. ASAR 내부 가상 경로를 외부 프로세스에 넘기지 않습니다.
 

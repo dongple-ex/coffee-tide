@@ -8,7 +8,7 @@ const nextConfig: NextConfig = {
     return [
       {
         source: "/download/CoffeeTideBarista.zip",
-        destination: "https://github.com/dongple-ex/coffee-tide/releases/download/barista-v0.1.1/CoffeeTideBarista.zip",
+        destination: "https://github.com/dongple-ex/coffee-tide/releases/download/barista-v0.1.3/CoffeeTideBarista.zip",
         permanent: false,
       },
     ];
