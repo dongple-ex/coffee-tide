@@ -192,6 +192,7 @@ import {
 } from "@/lib/cloudTools/externalWrites";
 import { GoogleIdentityButton } from "./components/auth/GoogleIdentityButton";
 
+const LS_GUEST_INTRO_SEEN = "ct_guest_intro_seen";
 const LS_RAW_ENABLED = "ct_raw_enabled";
 const LS_DRIVE_BACKUP_ENABLED = "ct_drive_backup_enabled";
 const LS_SPARK_ENABLED = "ct_spark_enabled";
@@ -358,6 +359,7 @@ export default function Home() {
     getServerHydrated
   );
   const [phase, setPhase] = useState<Phase>("loading");
+  const [showGuestIntro, setShowGuestIntro] = useState(false);
   const [authUserEmail, setAuthUserEmail] = useState<string>();
   const [driveOwner, setDriveOwner] = useState<string>();
   const userScope = useMemo(() => computeUserScope(authUserEmail), [authUserEmail]);
@@ -1747,6 +1749,10 @@ export default function Home() {
         });
         if (!active || startup.signal.aborted) {
           return;
+        }
+        const guest = response.status === 401 || (response.ok && response.headers.get("X-CoffeeTide-Guest") === "1");
+        if (!signedIn && guest && !loadLS(LS_GUEST_INTRO_SEEN, false)) {
+          setShowGuestIntro(true);
         }
         if (response.ok) {
           enterDashboard();
@@ -3736,6 +3742,30 @@ export default function Home() {
   // ── 렌더링 ─────────────────────────────────
   if (phase === "loading") {
     return <NewYearLoading steps={dynamicLoadingSteps} />;
+  }
+
+  if (showGuestIntro && !authUserEmail) {
+    const finishIntro = () => {
+      if (!saveLS(LS_GUEST_INTRO_SEEN, true)) {
+        console.warn("소개 영상 시청 여부를 저장하지 못했습니다.");
+      }
+      setShowGuestIntro(false);
+    };
+    return (
+      <main className={styles.guestIntro}>
+        <video
+          src="/coffeeTide.mp4"
+          aria-label="coffeeTide 소개 영상"
+          autoPlay
+          muted
+          playsInline
+          controls
+          onEnded={finishIntro}
+          onError={() => setShowGuestIntro(false)}
+        />
+        <button type="button" onClick={finishIntro}>건너뛰기</button>
+      </main>
+    );
   }
 
   if (phase === "landing") {
