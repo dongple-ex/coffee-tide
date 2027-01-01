@@ -25,7 +25,7 @@
   z-index: -2;
   inset: auto 0 0;
   height: clamp(56svh, 40vw, 88svh);
-  background: url("./brand/christmas-village.webp") 31% bottom / max(100%, 140svh) 100% no-repeat;
+  background: url("./brand/new-year-sunrise.webp") 31% bottom / max(100%, 140svh) 100% no-repeat;
   mask-image: linear-gradient(transparent, black 65%);
 }
 
@@ -62,8 +62,8 @@
 
 .flight {
   position: relative;
-  width: min(74vw, 52svh, 440px);
-  transform: rotate(-5deg);
+  width: min(89vw, 62svh, 576px);
+  aspect-ratio: 2;
 }
 
 .stars {
@@ -75,11 +75,14 @@
   filter: drop-shadow(0 0 5px #ffaf36);
 }
 
-.sleigh {
+.baristas {
   position: relative;
   display: block;
   width: 100%;
-  height: auto;
+  height: 100%;
+  object-fit: cover;
+  object-position: 60% center;
+  mask-image: linear-gradient(black 90%, transparent 99%);
 }
 
 .spark {
@@ -88,9 +91,25 @@
   opacity: 0;
 }
 
+.greeting {
+  margin: clamp(12px, 3svh, 32px) 0 0;
+  font-size: clamp(1.25rem, min(10vw, 7svh), 3.5rem);
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: -0.03em;
+  color: var(--gold);
+}
+
+.year {
+  margin: 6px 0 0;
+  font-size: clamp(0.875rem, min(5vw, 3.5svh), 1.5rem);
+  font-weight: 600;
+  color: #fff8ec;
+}
+
 .wordmark {
-  margin: clamp(18px, 4svh, 40px) 0 10px;
-  font-size: clamp(1.5rem, min(8vw, 5svh), 2.625rem);
+  margin: clamp(10px, 2.5svh, 24px) 0 6px;
+  font-size: clamp(1.125rem, min(5.5vw, 3.5svh), 1.625rem);
   font-weight: 700;
   line-height: 1.1;
   letter-spacing: -0.035em;
@@ -103,7 +122,11 @@
 
 @media (prefers-reduced-motion: no-preference) {
   .flight {
-    animation: glide 3.2s ease-in-out infinite, lift 3.2s -0.8s ease-in-out infinite;
+    animation: lift 3.2s ease-in-out infinite;
+  }
+
+  .baristas {
+    animation: offer 3.2s step-end infinite;
   }
 
   .twinkle {
@@ -131,14 +154,21 @@
   }
 }
 
-@keyframes glide {
-  0%, 100% { translate: -2% 0; }
-  50% { translate: 2% 0; }
+@keyframes offer {
+  0%, 100% { object-position: 40% center; }
+  6%, 25% { object-position: 20% center; }
+  10% { object-position: 0% center; }
+  29% { object-position: 40% center; }
+  36%, 55%, 71% { object-position: 60% center; }
+  47% { object-position: 80% center; }
+  60% { object-position: 100% center; }
+  77% { object-position: 40% center; }
 }
 
 @keyframes lift {
-  0%, 100% { transform: translateY(2%) rotate(-4deg); }
-  50% { transform: translateY(-4%) rotate(-7deg); }
+  0%, 30%, 76%, 100% { transform: translateY(0); }
+  17% { transform: translateY(3%); }
+  47%, 64% { transform: translateY(-2%); }
 }
 
 @keyframes shimmer {
