@@ -120,6 +120,7 @@ import { ContextualRecStrip } from "./components/youtube/ContextualRecStrip";
 import { useYouTubeSubscriptions } from "./components/youtube/useYouTubeSubscriptions";
 import { useSignupSites } from "./components/signupSites/useSignupSites";
 import { WidgetLibrary } from "./components/widgets/WidgetLibrary";
+import { useWidgetReveal } from "./components/widgets/useWidgetReveal";
 import {
   addAffectionExp,
   calculateLevelInfo,
@@ -1104,6 +1105,8 @@ export default function Home() {
     }
     return null;
   });
+  const widgetBarRef = useRef<HTMLDivElement>(null);
+  const revealWidget = useWidgetReveal(widgetBarRef, styles.widgetPanel, activeWidget, activeCompactTab === "widgets");
 
   // 모바일 앱 전환 연속성: 저장된 스크롤 복원 (userScope 연계 및 렌더 완료 후 안전하게 위치 복원)
   useEffect(() => {
@@ -1246,6 +1249,7 @@ export default function Home() {
     });
 
     closeAddCustomModal();
+    revealWidget();
     setActiveWidget(newWidget.id);
     showToast(
       checkedCount > 0
@@ -1551,6 +1555,9 @@ export default function Home() {
   }, [activeWidget, financeBusy, financeLoaded, fetchFinanceData]);
 
   const handleSelectWidget = useCallback((widgetId: string) => {
+    if (widgetId !== "add-custom" && widgetId !== activeWidget) {
+      revealWidget();
+    }
     if (widgetId === "finance") {
       toggleFinanceWidget();
     } else if (widgetId === "add-custom") {
@@ -1558,7 +1565,7 @@ export default function Home() {
     } else {
       setActiveWidget((prev) => (prev === widgetId ? null : widgetId));
     }
-  }, [toggleFinanceWidget]);
+  }, [activeWidget, revealWidget, toggleFinanceWidget]);
 
 
   // 지도 앱 딥링크(카카오 kakaomap://route, 네이버 nmap://route/*)는 좌표가 필수다.
@@ -4148,7 +4155,7 @@ export default function Home() {
           </div>
 
           {/* 🧩 확장형 빠른 위젯 바 (Widget Toolbar) */}
-          <div className={styles.widgetBarSection}>
+          <div ref={widgetBarRef} className={styles.widgetBarSection}>
             <WidgetLibrary
               key={userScope ?? "guest"}
               activeWidget={activeWidget}
@@ -4217,6 +4224,7 @@ export default function Home() {
                 onCompleteToast={notifyFromWidget}
                 isExpanded={activeCompactTab === "widgets" && activeWidget === "timer"}
                 onRequestExpand={() => {
+                  revealWidget();
                   setActiveWidget("timer");
                   openWorkspaceTab("widgets");
                 }}
@@ -4232,7 +4240,10 @@ export default function Home() {
                 <ShortcutsWidget
                   shortcuts={appShortcuts}
                   onError={showToast}
-                  onOpenYouTubeBundle={() => setActiveWidget("youtube")}
+                  onOpenYouTubeBundle={() => {
+                    revealWidget();
+                    setActiveWidget("youtube");
+                  }}
                 />
               </div>
             )}
