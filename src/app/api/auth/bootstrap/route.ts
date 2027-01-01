@@ -6,12 +6,18 @@ import {
 } from "@/lib/auth/integrationStore";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 
+const GUEST_EMAIL = "guest@coffeetide.dongple.kr";
+
 export async function GET() {
   const session = await readSession();
   if (!session) {
     return unauthorized();
   }
-  return new NextResponse(null, { status: 204, headers: { "Cache-Control": "private, no-store" } });
+  const headers = new Headers({ "Cache-Control": "private, no-store" });
+  if (session.userEmail === GUEST_EMAIL) {
+    headers.set("X-CoffeeTide-Guest", "1");
+  }
+  return new NextResponse(null, { status: 204, headers });
 }
 
 export async function POST() {
@@ -32,7 +38,7 @@ export async function POST() {
   }
 
   const previous = await readSession();
-  const current = previous?.userEmail === user.email || previous?.userEmail === "guest@coffeetide.dongple.kr"
+  const current = previous?.userEmail === user.email || previous?.userEmail === GUEST_EMAIL
     ? previous
     : null;
   const next = {

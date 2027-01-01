@@ -2597,6 +2597,33 @@
 }
 
 /* ── 랜딩 ─────────────────────────────── */
+.guestIntro {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  background: #112e40;
+}
+
+.guestIntro video {
+  display: block;
+  width: 100%;
+  height: 100dvh;
+  object-fit: contain;
+}
+
+.guestIntro button {
+  position: fixed;
+  top: calc(16px + env(safe-area-inset-top));
+  right: calc(16px + env(safe-area-inset-right));
+  padding: 12px 20px;
+  border-radius: 24px;
+  border: 1px solid #ffffff80;
+  background: #112e40e6;
+  color: #fff;
+  font-weight: 700;
+  cursor: pointer;
+}
+
 .landing {
   min-height: 100vh;
   display: flex;
