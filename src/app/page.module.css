@@ -436,6 +436,7 @@
 }
 
 .widgetPanel {
+  scroll-margin-top: 76px;
   margin-top: 10px;
   margin-bottom: 14px;
   animation: slideDown 0.25s ease-out;
