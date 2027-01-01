@@ -94,7 +94,7 @@ import { usePushSubscription } from "./hooks/usePushSubscription";
 import { HeaderControls, Theme } from "./components/HeaderControls";
 import { UiIcon } from "./components/UiIcon";
 import { QuickAddBar } from "./components/QuickAddBar";
-import ChristmasLoading from "./components/ChristmasLoading";
+import NewYearLoading from "./components/NewYearLoading";
 import { TaskItemCard } from "./components/TaskItemCard";
 import { CopilotComposer } from "./components/copilot/CopilotComposer";
 import { CopilotConversation } from "./components/copilot/CopilotConversation";
@@ -3735,7 +3735,7 @@ export default function Home() {
 
   // ── 렌더링 ─────────────────────────────────
   if (phase === "loading") {
-    return <ChristmasLoading steps={dynamicLoadingSteps} />;
+    return <NewYearLoading steps={dynamicLoadingSteps} />;
   }
 
   if (phase === "landing") {
