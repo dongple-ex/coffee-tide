@@ -110,6 +110,7 @@ coffeeTide는 여러 채널의 업무 데이터를 하나의 대시보드로 통
 | `/api/auth/notion` | POST | 토큰+DB ID 저장/해제 (`action: connect\|disconnect`) |
 | `/api/auth/obsidian` · `local-doc` · `llm` | POST | 폴더 경로 저장/해제 (존재 검증 포함) |
 | `/api/mails` | GET | 멀티채널 병렬 수집 + 토큰 리프레시 + AI 분류 + LLM 다이제스트 자동 미러링 |
+| `/api/signup-sites` | GET | 연동한 Gmail·Outlook·네이버·카카오 메일의 헤더(제목·발신자·받은 시각)만 읽어 가입·환영, 개인정보 안내, 방침·약관 변경 메일을 보낸 사이트를 메일 계정별로 반환. 본문 조회와 AI 전송 없음, 서버 저장 없음, 1분 5회 제한, 샘플 모드에서는 503. 상세는 [가입한 사이트](./signup-sites.md) |
 | `/api/copilot` | POST | Copilot 브리핑 — body의 `items`(클라 병합 목록)+`timezone`으로 무연동 동작(G3), 서버가 기준일 주입(G4) |
 | `/api/tasks/extract` | POST | 붙여넣기 텍스트 → paste 업무 추출+분류 (G1). `saveToDrive=true`일 때만 Google Drive 일자별 마크다운 저장 시도 및 `drive` 결과 상태 반환 (`not_requested`, `not_connected`, `auth_expired`, `write_failed`) |
 | `/api/tasks/classify` | POST | manual 항목 분류·행동지침 부여 (G1) |

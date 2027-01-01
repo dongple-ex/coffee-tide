@@ -51,6 +51,14 @@ const MESSAGES: FakeMessage[] = [
   },
 ];
 
+const FOLDERS = [
+  ["", "INBOX"],
+  ["", "Promotions"],
+  ["\\Noselect", "Groups"],
+  ["", "Sent Messages"],
+  ["", "Junk"],
+];
+
 interface FakeMailbox {
   uidValidity: number;
   messages: FakeMessage[];
@@ -102,6 +110,18 @@ function startFakeImapServer(commands: string[], mailbox: FakeMailbox) {
           send(`* OK [UIDVALIDITY ${mailbox.uidValidity}] UIDs valid`);
           send(`* OK [UIDNEXT ${(mailbox.messages.at(-1)?.uid ?? 0) + 1}] next`);
           send(`${tag} OK [READ-ONLY] done`);
+        } else if (upper.startsWith("LIST")) {
+          const folders = command.endsWith('"" ""') ? [["\\Noselect", ""]] : FOLDERS;
+          folders.forEach(([flags, name]) => send(`* LIST (${flags}) "/" "${name}"`));
+          send(`${tag} OK done`);
+        } else if (upper.startsWith("FETCH")) {
+          const [start, end = start] = command.split(" ")[1].split(":").map(Number);
+          mailbox.messages.forEach((message, index) => {
+            if (index + 1 >= start && index + 1 <= end) {
+              send(`* ${index + 1} FETCH (UID ${message.uid} INTERNALDATE "${message.internalDate}" ENVELOPE ${message.envelope})`);
+            }
+          });
+          send(`${tag} OK done`);
         } else if (upper.startsWith("UID SEARCH")) {
           send(`* SEARCH ${mailbox.messages.map((m) => m.uid).join(" ")}`);
           send(`${tag} OK done`);
@@ -372,6 +392,33 @@ describe("ImapMailAdapter (가짜 IMAP 서버)", () => {
     await expect(adapter.verify()).resolves.toBeUndefined();
 
     expect(commands.some((c) => /^(EXAMINE|SELECT|UID)/i.test(c))).toBe(false);
+  });
+
+  it("scanHeaders는 받은 메일 폴더의 헤더만 읽기 전용으로 읽는다", async () => {
+    const adapter = new ImapMailAdapter("naver", { user: "barista", password: PASSWORD }, factory);
+
+    const scan = await adapter.scanHeaders(100, 5_000);
+
+    expect(scan.truncated).toBe(false);
+    expect(scan.headers).toHaveLength(4);
+    expect(scan.headers.find((header) => header.subject === "견적 회신")).toEqual({
+      subject: "견적 회신",
+      fromName: "이영희",
+      fromEmail: "yhlee@example.com",
+      receivedAt: "2026-12-18T00:30:00.000Z",
+      url: "https://mail.naver.com/",
+    });
+    expect(commands.filter((c) => /^(EXAMINE|SELECT)/i.test(c))).toEqual(["EXAMINE INBOX", "EXAMINE Promotions"]);
+    expect(commands.some((c) => /BODY|STORE|APPEND|EXPUNGE|DELETE/i.test(c))).toBe(false);
+  });
+
+  it("scanHeaders는 폴더별 상한을 넘으면 최신 메일만 읽고 일부만 확인했다고 알린다", async () => {
+    const adapter = new ImapMailAdapter("naver", { user: "barista", password: PASSWORD }, factory);
+
+    const scan = await adapter.scanHeaders(1, 5_000);
+
+    expect(scan.truncated).toBe(true);
+    expect(scan.headers.map((header) => header.subject)).toEqual(["견적 회신", "견적 회신"]);
   });
 
   it("비밀번호가 틀리면 ImapAuthError를 던진다", async () => {
