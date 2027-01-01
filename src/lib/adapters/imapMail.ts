@@ -6,6 +6,7 @@ import { ImapFlow } from "imapflow";
 import type { MessageStructureObject } from "imapflow";
 import { IMAP_MAIL_PROVIDERS, ImapMailProviderId, normalizeMailAddress } from "../mail/imapMailProviders";
 import type { SessionData } from "../auth/session";
+import type { MailHeader, MailHeaderScan } from "../signupSites/types";
 import { UnifiedData } from "../types/unified";
 import { fetchBodyBatch, hasEmptyTextPart, MAX_BODY_BYTES, MAX_CONTENT_CHARS, pickTextPart } from "./imapBodyBatch";
 import { cacheImapMail, readCachedImapMail, shareImapFetch } from "./imapMailCache";
@@ -15,6 +16,10 @@ const CONNECT_TIMEOUT_MS = 8_000;
 const SOCKET_TIMEOUT_MS = 15_000;
 /** 접속부터 수집 종료까지 허용하는 전체 시간 — 넘으면 연결을 끊어 /api/mails 응답을 붙잡지 않는다 */
 const SESSION_DEADLINE_MS = 20_000;
+const HEADER_BATCH_SIZE = 500;
+const HEADER_SCAN_GRACE_MS = 10_000;
+const HEADER_EXCLUDED_USES = new Set(["\\Sent", "\\Drafts", "\\Junk", "\\Trash", "\\All"]);
+const HEADER_EXCLUDED_NAMES = /^(보낸\s*(메일함|편지함)|임시\s*보관함|스팸\s*(메일함|편지함)?|휴지통|지운\s*(메일함|편지함)|내게\s*쓴\s*(메일함|편지함))$/;
 
 export { pickTextPart };
 
@@ -28,7 +33,7 @@ export class ImapAuthError extends Error {
 /** 어댑터가 쓰는 imapflow 기능만 추린 형태 — 시험에서 가짜 클라이언트를 넣는다 */
 export type ImapClient = Pick<
   ImapFlow,
-  "connect" | "logout" | "close" | "mailboxOpen" | "search" | "fetchAll" | "download" | "usable" | "on" | "off"
+  "connect" | "logout" | "close" | "mailboxOpen" | "search" | "fetchAll" | "download" | "usable" | "on" | "off" | "list"
 >;
 
 export interface ImapConnectOptions {
@@ -87,7 +92,8 @@ export class ImapMailAdapter {
 
   private async withClient<T>(
     verifyOnly: boolean,
-    run: (client: ImapClient) => Promise<T>
+    run: (client: ImapClient) => Promise<T>,
+    deadlineMs = SESSION_DEADLINE_MS
   ): Promise<T> {
     const client = this.createClient({
       provider: this.provider,
@@ -100,7 +106,7 @@ export class ImapMailAdapter {
       fail = reject;
     });
     client.on("error", fail);
-    const deadline = setTimeout(() => fail(new Error("IMAP 응답 시간이 초과되었습니다")), SESSION_DEADLINE_MS);
+    const deadline = setTimeout(() => fail(new Error("IMAP 응답 시간이 초과되었습니다")), deadlineMs);
     const execute = async () => {
       await client.connect();
       const result = await run(client);
@@ -155,6 +161,60 @@ export class ImapMailAdapter {
       }
       return shareImapFetch(scope + idPrefix + targets.join(","), load, SESSION_DEADLINE_MS);
     });
+  }
+
+  async scanHeaders(limitPerFolder: number, budgetMs: number): Promise<MailHeaderScan> {
+    return this.withClient(false, async (client) => {
+      const deadline = Date.now() + budgetMs;
+      const { webUrl } = IMAP_MAIL_PROVIDERS[this.provider];
+      const listed = (await client.list()).filter(
+        (folder) =>
+          folder.path.toUpperCase() !== "INBOX" &&
+          !folder.flags.has("\\Noselect") &&
+          !folder.flags.has("\\NonExistent") &&
+          !HEADER_EXCLUDED_USES.has(folder.specialUse ?? "") &&
+          !HEADER_EXCLUDED_NAMES.test(folder.name)
+      );
+      const headers: MailHeader[] = [];
+      let truncated = false;
+      for (const path of ["INBOX", ...listed.map((folder) => folder.path)]) {
+        try {
+          const mailbox = await client.mailboxOpen(path, { readOnly: true });
+          const oldest = Math.max(1, mailbox.exists - limitPerFolder + 1);
+          truncated ||= oldest > 1;
+          for (let end = mailbox.exists; end >= oldest; end -= HEADER_BATCH_SIZE) {
+            if (Date.now() >= deadline) {
+              return { headers, truncated: true };
+            }
+            const start = Math.max(oldest, end - HEADER_BATCH_SIZE + 1);
+            const messages = await client.fetchAll(`${start}:${end}`, { uid: true, envelope: true, internalDate: true });
+            for (const message of messages) {
+              const sender = message.envelope?.from?.[0];
+              headers.push({
+                subject: message.envelope?.subject?.trim() ?? "",
+                fromName: sender?.name?.trim() ?? "",
+                fromEmail: sender?.address ?? "",
+                receivedAt: toIso(message.internalDate) ?? toIso(message.envelope?.date) ?? "",
+                url: webUrl,
+              });
+            }
+          }
+        } catch (error) {
+          if (path === "INBOX" && headers.length === 0) {
+            throw error;
+          }
+          console.warn(
+            `[coffeeTide] ${this.provider} 메일함 일부를 확인하지 못했습니다`,
+            error instanceof Error ? error.message : error
+          );
+          truncated = true;
+          if (!client.usable) {
+            return { headers, truncated };
+          }
+        }
+      }
+      return { headers, truncated };
+    }, budgetMs + HEADER_SCAN_GRACE_MS);
   }
 
   private async loadMessages(

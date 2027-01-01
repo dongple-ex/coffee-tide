@@ -38,7 +38,7 @@ import { isCompletedToday, isWorkflowTask } from "@/lib/data/itemTypes";
 import { getBaristaStory } from "@/lib/ai/baristaStory";
 import { recordBaristaStoryCompletion } from "@/lib/ai/baristaStoryStorage";
 import { ACTION_LABEL, ERROR_SOURCE_LABELS, FIELD_LABEL } from "@/lib/labels";
-import { IMAP_MAIL_PROVIDERS, ImapMailProviderId } from "@/lib/mail/imapMailProviders";
+import { IMAP_MAIL_PROVIDER_IDS, IMAP_MAIL_PROVIDERS, ImapMailProviderId } from "@/lib/mail/imapMailProviders";
 import {
   isWithinCollectWindow,
   normalizeViewWindow,
@@ -118,6 +118,7 @@ import {
 import type { CustomWidgetConfig } from "./components/CustomNewsWidget";
 import { ContextualRecStrip } from "./components/youtube/ContextualRecStrip";
 import { useYouTubeSubscriptions } from "./components/youtube/useYouTubeSubscriptions";
+import { useSignupSites } from "./components/signupSites/useSignupSites";
 import { WidgetLibrary } from "./components/widgets/WidgetLibrary";
 import {
   addAffectionExp,
@@ -150,6 +151,7 @@ const FinanceWidget = dynamic(() => import("./components/FinanceWidget").then((m
 const CustomNewsWidget = dynamic(() => import("./components/CustomNewsWidget").then((m) => m.CustomNewsWidget), { ssr: false });
 const YouTubeBundleWidget = dynamic(() => import("./components/youtube/YouTubeBundleWidget").then((m) => m.YouTubeBundleWidget), { ssr: false });
 const SocialBundleWidget = dynamic(() => import("./components/social/SocialBundleWidget").then((m) => m.SocialBundleWidget), { ssr: false });
+const SignupSitesWidget = dynamic(() => import("./components/signupSites/SignupSitesWidget").then((m) => m.SignupSitesWidget), { ssr: false });
 const ThreadsBundleWidget = dynamic(() => import("./components/threads/ThreadsBundleWidget").then((m) => m.ThreadsBundleWidget), { ssr: false });
 import type { CanvasDocument, CanvasDocType, CanvasExtractedTask } from "@/lib/canvas/types";
 import { loadCanvasDocsFromLS, saveCanvasDocsToLS } from "@/lib/ai/canvasAi";
@@ -422,6 +424,7 @@ export default function Home() {
     ? subscriptionStorageKey(userScope, connections.googleEmail)
     : undefined;
   const youtubeSync = useYouTubeSubscriptions(userScope, phase === "ready" ? youtubeSubscriptionKey : undefined, showToast);
+  const signupSites = useSignupSites(userScope, connections, showToast);
   const [errors, setErrors] = useState<MailsResponse["errors"]>();
   const [aiError, setAiError] = useState(false);
   // 원칙 4(부분 실패 허용): 수집 API 실패·세션 만료는 화면을 막지 않고 배너로 안내
@@ -1042,7 +1045,7 @@ export default function Home() {
   const [ruleBusy, setRuleBusy] = useState(false);
 
   const [theme, setTheme] = useState<Theme>(() => loadLS<Theme>(LS_THEME, "notebook"));
-  const [showConn, setShowConn] = useState(false);
+  const [showConn, setShowConn] = useState<boolean | "mailbox">(false);
 
   useGlobalShortcuts({
     onTriggerBarista: useCallback(() => {
@@ -2435,7 +2438,7 @@ export default function Home() {
   // 모달 접근성 — 설정 패널·답장 초안 모달 (포커스 이동/트랩/복원 + ESC 닫기)
   const connPanelRef = useRef<HTMLDivElement>(null);
   const draftModalRef = useRef<HTMLDivElement>(null);
-  useModalA11y(showConn, connPanelRef, () => setShowConn(false));
+  useModalA11y(Boolean(showConn), connPanelRef, () => setShowConn(false));
   useModalA11y(Boolean(draft), draftModalRef, () => setDraft(null));
 
   // 탭 간 동기화 — 다른 탭이 저장한 localStorage 변경을 반영 (storage 이벤트는 다른 탭에서만 발생.
@@ -3548,6 +3551,14 @@ export default function Home() {
           saveSubscriptions(youtubeSubscriptionKey, null);
         }
         setConnections((current) => current ? { ...current, google: false, googleEmail: undefined } : current);
+        signupSites.forget("google");
+      } else if (route === "outlook") {
+        signupSites.forget("outlook");
+      } else {
+        const mailProvider = IMAP_MAIL_PROVIDER_IDS.find((id) => route === `mail/${id}`);
+        if (mailProvider) {
+          signupSites.forget(mailProvider);
+        }
       }
       mailChangeRef.current++;
       showToast("연결을 풀어뒀어요. 언제든 다시 부르세요.");
@@ -3820,7 +3831,7 @@ export default function Home() {
         onDriveOwner={setDriveOwner}
         theme={theme}
         onLogoutHandoff={() => void handleLogoutHandoff()}
-        showConn={showConn}
+        showConn={Boolean(showConn)}
         onToggleConn={() => setShowConn((v) => !v)}
         onToggleCanvas={handleToggleCanvas}
         isCanvasOpen={isCanvasOpen}
@@ -4240,6 +4251,11 @@ export default function Home() {
             {activeWidget === "social" && (
               <div className={styles.widgetPanel}>
                 <SocialBundleWidget key={userScope ?? "guest"} userScope={userScope} customWidgets={customWidgets} onNotify={notifyFromWidget} />
+              </div>
+            )}
+            {activeWidget === "signup-sites" && (
+              <div className={styles.widgetPanel}>
+                <SignupSitesWidget view={signupSites} onOpenSettings={() => setShowConn("mailbox")} />
               </div>
             )}
             {activeWidget === "threads" && (
@@ -4788,6 +4804,7 @@ export default function Home() {
       {showConn && (
         <SettingsModal
           connPanelRef={connPanelRef}
+          initialTab={showConn === "mailbox" ? "mailbox" : undefined}
           onClose={() => setShowConn(false)}
           onSignout={async () => {
             stopMailSync();
@@ -4845,6 +4862,7 @@ export default function Home() {
             const result = (await response.json().catch(() => ({}))) as { error?: string };
             if (!response.ok) throw new Error(result.error || "계정을 삭제하지 못했습니다.");
             stopMailSync();
+            signupSites.forget();
             await createBrowserSupabaseClient().auth.signOut({ scope: "local" }).catch(() => undefined);
             setAuthUserEmail(undefined);
             cloudHydratedScopeRef.current = null;

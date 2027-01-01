@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import { expect, it, vi } from "vitest";
-import { IMAP_MAIL_PROVIDERS, type ImapMailProviderId } from "@/lib/mail/imapMailProviders";
+import { IMAP_MAIL_PROVIDER_IDS, IMAP_MAIL_PROVIDERS, type ImapMailProviderId } from "@/lib/mail/imapMailProviders";
 
 const source = ts.createSourceFile("page.tsx", readFileSync(new URL("./page.tsx", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const declarations: string[] = [];
@@ -32,7 +32,8 @@ const code = ts.transpileModule(`${declarations.join("\n")}\nfunction diagnose(j
 function fixture() {
   const context = {
     useCallback: (fn: unknown) => fn, useRef: (current: number) => ({ current }),
-    fetch: vi.fn(), fetchLimit: 20, showToast: vi.fn(), AbortController, IMAP_MAIL_PROVIDERS,
+    fetch: vi.fn(), fetchLimit: 20, showToast: vi.fn(), AbortController, IMAP_MAIL_PROVIDERS, IMAP_MAIL_PROVIDER_IDS,
+    signupSites: { forget: vi.fn() },
     setConnectingMail: vi.fn(), setDisconnectingMail: vi.fn(),
     setAuthUserEmail: vi.fn(), setAuthBusy: vi.fn(),
     setPhase: vi.fn(), setSessionExpired: vi.fn(), setFetchFailed: vi.fn(),
@@ -178,12 +179,14 @@ it.each(["http", "network"])("해제 요청 실패(%s) 시 재시도만 안내�
   expect(page.fetch).toHaveBeenCalledOnce();
   expect(page.showToast).toHaveBeenCalledOnce();
   expect(page.showToast).toHaveBeenCalledWith(expect.stringContaining("다시 시도"));
+  expect(page.signupSites.forget).not.toHaveBeenCalled();
 });
 
 it("해제에 성공하면 완료를 알리고 메일을 다시 수집한다", async () => {
   const page = fixture();
   page.fetch.mockResolvedValueOnce(Response.json({ success: true })).mockResolvedValueOnce(Response.json(data));
   await page.disconnect("mail/kakao");
+  expect(page.signupSites.forget).toHaveBeenCalledExactlyOnceWith("kakao");
   expect(page.showToast).toHaveBeenCalledWith(expect.stringContaining("연결을 풀어"));
   expect(page.fetch).toHaveBeenNthCalledWith(2, "/api/mails?limit=20", { signal: expect.any(AbortSignal) });
 });

@@ -14,6 +14,7 @@ const TOOLS: LibraryItem[] = [
   { id: "timer", name: "몰입 타이머", folder: "tools", icon: "timer" },
   { id: "calc", name: "빠른 계산기", folder: "tools", icon: "calculator" },
   { id: "shortcuts", name: "바로가기 즐겨찾기", folder: "tools", icon: "bookmark" },
+  { id: "signup-sites", name: "가입한 사이트", folder: "tools", icon: "link" },
   { id: "social", name: "소식 번들", folder: "bundles", icon: "inbox" },
   { id: "youtube", name: "유튜브 번들", folder: "bundles", icon: "video" },
   { id: "youtube-subscriptions", name: "내 구독 채널", folder: "video", icon: "video" },

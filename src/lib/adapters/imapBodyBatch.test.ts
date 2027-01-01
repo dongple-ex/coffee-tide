@@ -111,6 +111,7 @@ describe("fetchBodyBatch", () => {
     const download = vi.fn().mockResolvedValue({ content: [Buffer.from("개별 조회")] });
     const client = {
       usable: true,
+      list: vi.fn(),
       on: vi.fn(),
       off: vi.fn(),
       connect: vi.fn(),
@@ -135,7 +136,7 @@ describe("fetchBodyBatch", () => {
   it("같은 UID의 구조와 제목이 따로 오거나 플래그가 뒤따라도 수집 결과를 덮지 않는다", async () => {
     const download = vi.fn().mockResolvedValue({ content: [Buffer.from("정상 본문")] });
     const client = {
-      usable: true, on: vi.fn(), off: vi.fn(), connect: vi.fn(), logout: vi.fn(), close: vi.fn(),
+      usable: true, list: vi.fn(), on: vi.fn(), off: vi.fn(), connect: vi.fn(), logout: vi.fn(), close: vi.fn(),
       mailboxOpen: vi.fn().mockResolvedValue({ uidValidity: 1n }),
       search: vi.fn().mockResolvedValue([1]),
       fetchAll: vi.fn().mockResolvedValue([
